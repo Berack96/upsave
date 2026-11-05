@@ -1,11 +1,11 @@
-# A mano: release `vX.Y.Z` di un tag di anteprima, poi i tag di anteprima precedenti vengono cancellati.
+# Manual: release `vX.Y.Z` from a preview tag, then the previous preview tags are deleted.
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Tag di anteprima da rilasciare (vuoto per l'ultimo)
+        description: Preview tag to release (empty for the latest)
         required: false
 
 permissions: {}
