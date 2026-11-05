@@ -1,4 +1,4 @@
-# Titolo delle PR: diventa il commit dello squash e decide la prossima versione.
+# PR title: it becomes the squash commit and decides the next version.
 name: Title
 
 on:
@@ -12,6 +12,6 @@ jobs:
     name: Title
     if: ${{ !github.event.pull_request.draft }}
     uses: Berack96/workflows/.github/workflows/pr-title.yml@v1.0.0
-    # Scope obbligatorio: un crate, l'addon Godot o `repo` per le modifiche trasversali.
+    # Mandatory scope: a crate, the Godot addon, or `repo` for cross-cutting changes.
     with:
       pattern: '^(feat|fix|refactor|docs|test|chore|ci)\((core|derive|cli|godot|addon|repo)\)!?: .+'
