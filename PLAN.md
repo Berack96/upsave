@@ -159,6 +159,11 @@ array at the root): the derive reports them as an error if the schema cannot be 
 Binary `postcard`, compact and fast. It works with migrations because each migration knows the
 exact structure of the previous version (the snapshot): no self-describing format is needed.
 
+In Rust the snapshot becomes a frozen struct, so serde decodes an old file. From Godot there is no
+struct: `upsave-core` has a **schema-driven codec** that reads and writes the bytes of any version
+from its `schema.json` alone, into a dynamic value that becomes a `Dictionary`. The GDScript and C#
+migrations work on that value.
+
 ---
 
 ## 6. Migrations
@@ -376,11 +381,13 @@ message, and a file written with a schema different from the registered one give
 
 `N-1 → N` chain with frozen structs (`#[derive(Frozen)]`), validation of the chain at startup (no
 gaps, no duplicates), `FutureSchema`, `MissingMigration`, `DESTRUCTIVE` flag, `allow_destructive`,
-per-version backup, `rewrite`.
+per-version backup, `rewrite`. The schema-driven codec of §5.3, with the chain also on dynamic
+values, for Godot.
 
-**Done when.** A v1 golden file loads as v3 through two migrations; with a destructive migration
-in the chain, loading without the flag gives `DestructiveMigrationBlocked` and with the flag it
-succeeds, leaving the v1 backup.
+**Done when.** A v1 golden file loads as v3 through two migrations, both with frozen structs and
+with the schema-driven codec alone, and the two give the same bytes once written back; with a
+destructive migration in the chain, loading without the flag gives `DestructiveMigrationBlocked`
+and with the flag it succeeds, leaving the v1 backup.
 
 ### F6 · CLI and `makemigrations` for Rust · ⭐⭐⭐⭐★
 
@@ -440,6 +447,11 @@ Windows without a Rust toolchain installed.
 **Parallelizable:** after F1, F2 and F4 proceed in parallel; F3 and F7 after F2; F5 needs F2 and
 F4; F6 after F5; F8 after F5; F9 and F10 after F8; F11 closes.
 
+**Order: Godot first.** Most users come from Godot, so the first usable release is the GDScript
+path: F1, F2, F3, the schema and hash of F4 without the derive, F5 with the schema-driven codec, F8,
+F9, then a first F11 for Linux, Windows and macOS. The derive of F4, F6 (Rust), F7 and F10 (C#)
+come after.
+
 ---
 
 ## 10. Risks
@@ -450,7 +462,9 @@ F4; F6 after F5; F8 after F5; F9 and F10 after F8; F11 closes.
 | Codegen of frozen structs with nested types, generics, types from other crates | v1 limited to structs, enums, primitives, `String`, `Vec`, `Option`, maps; the rest gives a clear error |
 | Untyped `Dictionary` and `Array` in GDScript cannot be introspected | The outer type is tracked; the guide recommends typed arrays and nested `SaveData` classes |
 | Compatibility between versions of Godot and gdext | Minimum Godot version declared (Q-GODOT) and CI that imports the demo project |
-| Platforms without threads or with limited GDExtension (Web, mobile) | Out of v1 (Q-PLATFORMS) |
+| Platforms without threads or with limited GDExtension (Web, mobile) | Out of v1 (Q-PLATFORMS). Many Godot games, game jams on itch.io above all, are exported for the browser: the README says it clearly at the top |
+| The schema-driven codec and the frozen structs read the same bytes in two different ways | One codec in `upsave-core`, and golden tests that decode every golden file both ways (F5) |
+| Unsigned macOS libraries can be blocked by Gatekeeper when the addon is downloaded | Check in F11 on a clean Mac; if blocked, sign and notarize in the release CI, or document how to unblock |
 
 ---
 
