@@ -11,7 +11,7 @@ jobs:
   title:
     name: Title
     if: ${{ !github.event.pull_request.draft }}
-    uses: Berack96/workflows/.github/workflows/pr-title.yml@v0.4.0
+    uses: Berack96/workflows/.github/workflows/pr-title.yml@v1.0.0
     # Scope obbligatorio: sostituisci <scope-1>|<scope-2> con quelli del progetto.
     with:
       pattern: '^(feat|fix|refactor|docs|test|chore|ci)\((<scope-1>|<scope-2>)\)!?: .+'

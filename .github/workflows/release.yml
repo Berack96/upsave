@@ -1,0 +1,26 @@
+# A mano: release `vX.Y.Z` di un tag di anteprima, poi i tag di anteprima precedenti vengono cancellati.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag di anteprima da rilasciare (vuoto per l'ultimo)
+        required: false
+
+permissions: {}
+
+jobs:
+  release:
+    name: Release
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: read
+    uses: Berack96/workflows/.github/workflows/release.yml@v1.0.0
+    with:
+      from: v{YYYY}.{MM}-preview.{NNN}
+      from-tag: ${{ inputs.tag }}
+      from-workflow: preview.yml
+      prune: true
