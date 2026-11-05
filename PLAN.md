@@ -8,7 +8,7 @@ It is used as a **Godot addon from GDScript or C#**, without writing Rust, or as
 directly.
 
 > The name `savekit` is provisional: it is already used by a Godot save addon
-> (`fernforestgames/godot-savekit`). See Q-NAME.
+> (`fernforestgames/godot-savekit`). See Q-NAME, and §11 for the systems that already exist.
 
 ---
 
@@ -454,11 +454,73 @@ F4; F6 after F5; F8 after F5; F9 and F10 after F8; F11 closes.
 
 ---
 
-## 11. Open questions
+## 11. Existing systems
+
+Checked on 2026-11-05. Most features come from the authors' own pages: none of these was tried.
+
+### Godot
+
+| Addon | Price | What it has |
+|---|---|---|
+| **SaveGuard** | Paid ($2.99) | Named slots with metadata, versioned saves with migration callbacks, SHA-256 check with fallback to the previous save, temp file + rename, binary or JSON, optional encryption, autosave, ready-made slot menu UI |
+| **SaveForge** (SaturnKM) | Paid | Visual editor dock, AES-256 encryption, SHA-256 integrity check, atomic writes, rolling backups |
+| **EasyStore** | Free, MIT | Migrations registered by hand (`from → to` callables) and applied on load; slots, autosave, async I/O |
+| **SaveState** | Free, paid Pro | Atomic writes, `.bak` backups, schema migrations, `Saveable` node groups; Pro adds encryption and async |
+| **Godot Save/Load System** (CindieForge) | Paid | Migrations between format versions, by rules or callables |
+| **RescueSlot** | Free Lite, paid Pro | Versioned JSON; rotating backups, corruption recovery and sequential migrations only in Pro |
+| **SaveKit** (fernforestgames) | Free, MIT | Saveable node group, reflection of the exported properties that differ from their defaults, re-instancing of missing nodes from their scene, resources loaded only from `res://`, JSON and binary; no migrations |
+| **Save Engine** | Free, MIT, beta | Slots and autosave |
+| **Enhanced Save System** | – | Autosave, screenshots, encryption |
+| **Save Made Easy** | Free, MIT | Nested variables, Resources, encryption |
+| **SaveFlow Lite** | Free, MIT | Save/load owned by each scene |
+
+### Rust
+
+| Crate | What it has |
+|---|---|
+| **version-migrate** | One struct per version and explicit migrations, with a check of the migration paths; any serde format |
+| **bevy_save** | Reflection-based migrations for Bevy, with a version per type |
+| **savefile** | Versioned binary serialization with a schema check on load |
+
+### What savekit adds
+
+In all of them the developer writes each migration by hand, and the library only runs the chain in
+order. None of them:
+
+- detects by itself that the data changed, comparing the schema with the latest snapshot, and
+  generates the migration to complete (`makemigrations`, §6.1);
+- marks the migrations that lose data and refuses them without an explicit flag;
+- blocks the game in the editor, and the CI, while a migration is missing (§6.2);
+- checks that a file was written with the schema registered for its version (`schema_hash`);
+- has one core for GDScript, C# and Rust, without Rust for Godot users.
+
+Already in this plan, as in the others: slots with metadata and screenshot, digest with fallback to
+a backup, atomic writes, backups, binary and text formats, encryption.
+
+Not in this plan yet, found in the others: autosave (Q-AUTOSAVE), a ready-made slot menu
+(Q-SLOT-UI), automatic saving of the nodes of a scene (Q-NODES), save and load without freezing the
+game from GDScript (Q-ASYNC), a settings file apart from the saves (Q-SETTINGS), an editor dock to
+inspect save files (Q-INSPECTOR), no Resources or objects created from a save file (Q-RESOURCES).
+
+Sources: [SaveGuard](https://forum.godotengine.org/t/saveguard-save-slots-migrations-and-corruption-recovery-for-godot-4/145403),
+[SaveForge](https://saturnkm.itch.io/saveforge), [EasyStore](https://github.com/IUXGames/EasyStore),
+[SaveState](https://awesome.ecosyste.ms/projects/github.com%2Fyoussof20%2Fsavestate),
+[Godot Save/Load System](https://cindieforge.itch.io/godot-saveload-system),
+[RescueSlot](https://shell-code.itch.io/rescueslot-lite),
+[SaveKit](https://store.godotengine.org/asset/fernforestgames/savekit/),
+[Save Engine](https://godotengine.org/asset-library/asset/edit/15102),
+[Enhanced Save System](https://store.godotengine.org/asset/amiya-desi/enahnce-save-system/),
+[SaveFlow Lite](https://forum.godotengine.org/t/saveflow-lite-1-0-3-scene-owned-save-load-workflow-plugin-for-godot-4-6/138613),
+[version-migrate](https://github.com/ynishi/version-migrate), [bevy_save](https://github.com/hankjordan/bevy_save),
+[savefile](https://github.com/avl/savefile).
+
+---
+
+## 12. Open questions
 
 | ID | Question | Needed by |
 |----|----------|-----------|
-| **Q-NAME** | Final name (candidates: `gsavekit`, `gdsavekit`, `migrasave`, `gdkeep`) | F1 |
+| **Q-NAME** | Final name. Taken by Godot save addons: `savekit`, `saveguard`, `saveforge`, `saveflow`. Free on crates.io and the Godot Asset Library, and not found as a Godot addon, on 2026-11-05: `evosave` (proposed), `saveshift`, `savemorph`, `upsave`, `savelift`, `savemend`, `gdsavekit`, `gdkeep`, `migrasave` | F1 |
 | **Q-MSRV** | Minimum supported Rust version | F1 |
 | **Q-GODOT** | Minimum Godot version (4.3+ for stable gdext?) | F8 |
 | **Q-DIGEST** | SHA-256 default (proposed) or BLAKE3 (faster, less known) | F2 |
@@ -468,3 +530,10 @@ F4; F6 after F5; F8 after F5; F9 and F10 after F8; F11 closes.
 | **Q-PLATFORMS** | Which platforms besides Linux, Windows, macOS (Android, iOS, Web) | F11 |
 | **Q-ZIPVER** | On promotion the zip must become `savekit-addon-vX.Y.Z.zip` with the same version in `plugin.cfg`, without rebuilding. `release.yml` of Berack96/workflows (`v1.0.0`) renames the promoted files and accepts `artifact` with `from` too: the zip name comes by itself, `plugin.cfg` needs a job that repacks the zip before the promotion | F11 |
 | **Q-PUBLISH** | Publish on the Godot Asset Library too, or only in the GitHub releases | F11 |
+| **Q-AUTOSAVE** | Autosave built in (interval, on scene change, on quit) or left to the game | F8 |
+| **Q-SLOT-UI** | A ready-made slot menu (list, save, load, delete) for who does not want to build one | F9 |
+| **Q-NODES** | Automatic saving of the nodes of a scene (a saveable group, exported properties, re-instancing of missing nodes) on top of `SaveData`: the easiest path for who programs little | F8 |
+| **Q-ASYNC** | Save and load from GDScript on a thread, with a signal at the end, so the game does not freeze | F8 |
+| **Q-SETTINGS** | A settings file apart from the saves (audio, video, controls), with the same migrations | F8 |
+| **Q-INSPECTOR** | An editor dock to open a save file and see header, metadata and data, like `savekit inspect` | F9 |
+| **Q-RESOURCES** | No Godot Resources or objects created from a save file, only the data of the schema: a save shared online must not run code | F8 |
