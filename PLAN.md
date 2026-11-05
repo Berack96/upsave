@@ -1,4 +1,4 @@
-# savekit — Development plan
+# upsave — Development plan
 
 Save system for games with **versioned migrations like a database migrator**, but without a
 database: every save file carries the version of its schema, and on load it is brought to the
@@ -7,8 +7,8 @@ latest version by applying the generated migrations in order.
 It is used as a **Godot addon from GDScript or C#**, without writing Rust, or as a **Rust crate**
 directly.
 
-> The name `savekit` is provisional: it is already used by a Godot save addon
-> (`fernforestgames/godot-savekit`). See Q-NAME, and §11 for the systems that already exist.
+> The project was first called `savekit`, a name already used by a Godot save addon
+> (`fernforestgames/godot-savekit`): see §11 for the systems that already exist.
 
 ---
 
@@ -45,7 +45,7 @@ directly.
 | User | What they install | Where they define the data | Where they write the migrations |
 |---|---|---|---|
 | **GDScript** | Addon from the Asset Library or the release zip | Classes `extends SaveData` with typed `@export` | Generated `.gd` files |
-| **C# (Godot .NET)** | Same addon, plus the included `SaveKit.cs` wrapper | Classes `[GlobalClass] partial class … : SaveData` with `[Export]` | `.gd` files (v1), `.cs` (phase F10) |
+| **C# (Godot .NET)** | Same addon, plus the included `Upsave.cs` wrapper | Classes `[GlobalClass] partial class … : SaveData` with `[Export]` | `.gd` files (v1), `.cs` (phase F10) |
 | **Rust** | Crate from git or crates.io | Structs with `#[derive(Saveable)]` | Generated `.rs` files |
 
 GDScript and C# users **do not install Rust**: the addon contains the GDExtension library already
@@ -59,22 +59,22 @@ not typed: that is why the addon includes a hand-written C# wrapper with typed m
 ## 3. Architecture
 
 ```
-savekit/
+upsave/
 ├── Cargo.toml                    # workspace
 ├── crates/
-│   ├── savekit-core/             # pure Rust: container, formats, digests, encryption,
+│   ├── upsave-core/              # pure Rust: container, formats, digests, encryption,
 │   │                             #   migration engine, backups. Zero engine dependencies
-│   ├── savekit-derive/           # proc-macro #[derive(Saveable)]
-│   ├── savekit/                  # Rust facade: core + derive, the crate Rust games use
-│   ├── savekit-cli/              # `savekit makemigrations | migrate | inspect | verify`
-│   └── savekit-godot/            # GDExtension (gdext): exposes the core to GDScript and C#
-├── addons/savekit/               # Godot addon ready to copy into a project
+│   ├── upsave-derive/            # proc-macro #[derive(Saveable)]
+│   ├── upsave/                   # Rust facade: core + derive, the crate Rust games use
+│   ├── upsave-cli/               # `upsave makemigrations | migrate | inspect | verify`
+│   └── upsave-godot/             # GDExtension (gdext): exposes the core to GDScript and C#
+├── addons/upsave/                # Godot addon ready to copy into a project
 │   ├── plugin.cfg
-│   ├── savekit.gdextension
+│   ├── upsave.gdextension
 │   ├── bin/                      # prebuilt libraries (filled by the release CI)
 │   ├── editor/                   # GDScript EditorPlugin: panel, diff, .gd generator
 │   ├── save_data.gd              # SaveData base class
-│   └── csharp/SaveKit.cs         # typed wrapper for Godot .NET
+│   └── csharp/Upsave.cs          # typed wrapper for Godot .NET
 ├── examples/
 │   ├── rust-basic/
 │   └── godot-demo/               # test Godot project (GDScript + C#)
@@ -84,8 +84,8 @@ savekit/
     └── migrations.md             # guide: schema, snapshots, migrations, destructive flags
 ```
 
-**Hard rule:** only `savekit-godot` depends on `godot`. The migration engine, the formats and the
-I/O live in `savekit-core` and are tested with `cargo test` without Godot.
+**Hard rule:** only `upsave-godot` depends on `godot`. The migration engine, the formats and the
+I/O live in `upsave-core` and are tested with `cargo test` without Godot.
 
 ---
 
@@ -94,7 +94,7 @@ I/O live in `savekit-core` and are tested with `cargo test` without Godot.
 - **Schema**: the canonical description of the saved data (types, fields, order, nested types,
   enum variants). In Rust the derive produces it; in Godot the EditorPlugin produces it by reading
   the properties of the `SaveData` classes.
-- **Snapshot**: the frozen schema of a version, saved in `savekit/migrations/NNNN_name/schema.json`.
+- **Snapshot**: the frozen schema of a version, saved in `upsave/migrations/NNNN_name/schema.json`.
 - **Schema hash**: BLAKE3 of the canonical form of the schema. It identifies the version without
   ambiguity.
 - **Migration**: the step `N-1 → N`, with snapshot `N` and a conversion function.
@@ -103,7 +103,7 @@ I/O live in `savekit-core` and are tested with `cargo test` without Godot.
 Layout of the migrations in the game project:
 
 ```
-savekit/migrations/
+upsave/migrations/
 ├── 0001_init/schema.json
 ├── 0002_add_inventory/{schema.json, migration.rs | migration.gd}
 └── 0003_drop_legacy_stats/{schema.json, migration.rs | migration.gd}   # destructive = true
@@ -118,7 +118,7 @@ savekit/migrations/
 | Offset | Field | Type | Notes |
 |---|---|---|---|
 | 0 | `magic` | `[u8; 8]` | Chosen by the game, e.g. `b"MYGAME!!"`: rejects the files of other games |
-| 8 | `container_version` | `u16` | Version of the savekit format, not of the game |
+| 8 | `container_version` | `u16` | Version of the upsave format, not of the game |
 | 10 | `flags` | `u16` | bit 0 LZ4 compression · bit 1 encrypted payload · bit 2 encrypted metadata |
 | 12 | `format` | `u8` | 0 binary (`postcard`) · 1 JSON · 2 RON · 3 MessagePack · 4 TOML |
 | 13 | `digest_algo` | `u8` | 0 none · 1 CRC32 · 2 xxh3-64 · 3 SHA-256 (default) · 4 BLAKE3 |
@@ -149,7 +149,7 @@ game. It is in clear text by default (the load screen needs it) and can be encry
 
 ### 5.2 Text formats
 
-With JSON, RON or TOML the file stays readable: the header becomes a `savekit` object at the top of
+With JSON, RON or TOML the file stays readable: the header becomes an `upsave` object at the top of
 the document, with the same fields (hash and digest in hexadecimal), followed by `meta` and `data`.
 The digest covers the canonical text of `meta` + `data`. TOML has its own limits (no `null`, no
 array at the root): the derive reports them as an error if the schema cannot be represented.
@@ -174,16 +174,16 @@ exact structure of the previous version (the snapshot): no self-describing forma
    - **removed** fields, **narrowed types** (e.g. `i64 → i32`) and **removed enum variants** mark
      the migration `destructive = true`;
    - **renames** cannot be guessed (a rename and "removed + added" are identical): they are
-     declared with `#[savekit(renamed_from = "hp")]` in Rust or `@export_custom`/an equivalent
+     declared with `#[upsave(renamed_from = "hp")]` in Rust or `@export_custom`/an equivalent
      annotation in GDScript (see Q-GD-RENAME). Without a declaration they become removal +
      addition, hence destructive.
 
 Generated Rust example (`0002_add_inventory/migration.rs`):
 
 ```rust
-// Generated by savekit. Review the TODOs before committing.
-pub mod v1 { #[derive(savekit::Frozen)] pub struct Player { pub name: String, pub hp: i32 } }
-pub mod v2 { #[derive(savekit::Frozen)] pub struct Player { pub name: String, pub hp: i32, pub inventory: Vec<u32> } }
+// Generated by upsave. Review the TODOs before committing.
+pub mod v1 { #[derive(upsave::Frozen)] pub struct Player { pub name: String, pub hp: i32 } }
+pub mod v2 { #[derive(upsave::Frozen)] pub struct Player { pub name: String, pub hp: i32, pub inventory: Vec<u32> } }
 
 pub const DESTRUCTIVE: bool = false;
 
@@ -199,7 +199,7 @@ pub fn migrate(old: v1::Player) -> v2::Player {
 Generated GDScript example (`0002_add_inventory/migration.gd`):
 
 ```gdscript
-# Generated by savekit. Review the TODOs before committing.
+# Generated by upsave. Review the TODOs before committing.
 extends SaveMigration
 
 const DESTRUCTIVE := false
@@ -219,10 +219,10 @@ types by comparing the result with the snapshot of the target version.
 
 | Context | How |
 |---|---|
-| Rust, at build time | The derive compares the hash of the type with the snapshot (read with `include_str!`, so cargo recompiles when it changes) and emits a `compile_error!`: "schema changed, run `savekit makemigrations`" |
-| Rust, full | `savekit makemigrations` runs a test generated by `savekit init` that prints the full schema, nested types included |
+| Rust, at build time | The derive compares the hash of the type with the snapshot (read with `include_str!`, so cargo recompiles when it changes) and emits a `compile_error!`: "schema changed, run `upsave makemigrations`" |
+| Rust, full | `upsave makemigrations` runs a test generated by `upsave init` that prints the full schema, nested types included |
 | Godot, editor | EditorPlugin panel with the diff and the "Generate migration" button; the `_build()` hook blocks the game from starting if the schema changed and was not migrated |
-| Godot, CI | `godot --headless --script res://addons/savekit/cli.gd -- check` exits with an error if a migration is missing |
+| Godot, CI | `godot --headless --script res://addons/upsave/cli.gd -- check` exits with an error if a migration is missing |
 
 ### 6.3 Loading
 
@@ -242,9 +242,9 @@ lose, so the game can ask the player for confirmation before retrying with the f
 
 ### 6.4 Bulk migration
 
-`savekit migrate <folder> [--dry-run] [--allow-destructive]` brings all the saves of a folder to
+`upsave migrate <folder> [--dry-run] [--allow-destructive]` brings all the saves of a folder to
 the latest version, with backups and a final report (migrated, already up to date, failed). The
-same function is exposed to Godot (`SaveKit.migrate_folder()`).
+same function is exposed to Godot (`Upsave.migrate_folder()`).
 
 ---
 
@@ -256,9 +256,9 @@ same function is exposed to Godot (`SaveKit.migrate_folder()`).
 #[derive(Saveable, Serialize, Deserialize)]
 struct GameState { player: Player, seed: u64 }
 
-let kit = SaveKit::<GameState>::builder()
+let kit = Upsave::<GameState>::builder()
     .magic(*b"MYGAME!!")
-    .migrations(savekit::include_migrations!("savekit/migrations"))
+    .migrations(upsave::include_migrations!("upsave/migrations"))
     .format(Format::Binary)
     .digest(Digest::Sha256)
     .encryption(Some(key))          // optional
@@ -279,12 +279,12 @@ class_name PlayerData extends SaveData
 @export var name: String
 @export var hp: int = 100
 
-var kit := SaveKit.new()
+var kit := Upsave.new()
 kit.magic = "MYGAME!!"
-kit.format = SaveKit.FORMAT_BINARY
+kit.format = Upsave.FORMAT_BINARY
 kit.save("user://saves/slot1.sav", data, {"slot_name": "Game 1"})
 var result := kit.load("user://saves/slot1.sav", {"allow_destructive": false})
-if result.error == SaveKit.ERR_DESTRUCTIVE_MIGRATION_BLOCKED:
+if result.error == Upsave.ERR_DESTRUCTIVE_MIGRATION_BLOCKED:
 	# ask for confirmation, then reload with allow_destructive = true
 	pass
 ```
@@ -312,15 +312,15 @@ become codes in `result.error` plus a readable message.
 - **CI:** the workflows already in the repo, which call `Berack96/workflows`: `pr.yml` (tests +
   security), `title.yml`, `preview.yml` (tag `vYYYY.MM-preview.NNN` and pre-release on every push
   to `main`) and `release.yml` (promotion to `vX.Y.Z` by hand). They are to be extended with the
-  build of `savekit-godot` and the publication of the crates (F11).
+  build of `upsave-godot` and the publication of the crates (F11).
 - **Multi-platform build:** only the addon is built per platform; the crates go to crates.io as
-  source. `preview.yml` builds `savekit-godot` in a matrix (Linux x86_64 `.so`, Windows x86_64
+  source. `preview.yml` builds `upsave-godot` in a matrix (Linux x86_64 `.so`, Windows x86_64
   `.dll`, macOS universal `.dylib` x86_64 + arm64), each with `test.yml` and an artifact. Only the
   release profile is built, also used by the editor instead of debug.
-- **Addon distributed prebuilt:** the zip contains `addons/savekit/` with `bin/` and
-  `savekit.gdextension`, which maps each platform to its library. Users do not install Rust; on
+- **Addon distributed prebuilt:** the zip contains `addons/upsave/` with `bin/` and
+  `upsave.gdextension`, which maps each platform to its library. Users do not install Rust; on
   export Godot includes only the library of the target platform. A third-party plugin that uses
-  savekit asks to install the addon, without including a copy: two copies in the same project would
+  upsave asks to install the addon, without including a copy: two copies in the same project would
   register the same classes twice.
 - **License:** MIT.
 - **Version and publication:** in the repo `Cargo.toml` stays at `0.0.0`. `release.yml` computes
@@ -328,7 +328,7 @@ become codes in `result.error` plus a readable message.
   tag from the output of `release.yml`, writes the version in the CI copy (`[workspace.package]
   version` and the internal `path` + `version` dependencies) and runs
   `cargo publish --workspace --allow-dirty`. The addon zip is built in `preview.yml` as
-  `savekit-addon-<tag>.zip`, with the tag in `plugin.cfg` too, and the promotion reuses it without
+  `upsave-addon-<tag>.zip`, with the tag in `plugin.cfg` too, and the promotion reuses it without
   rebuilding: the compiled library does not contain the version, which is only in the zip name and
   in `plugin.cfg` (see Q-ZIPVER).
 
@@ -384,7 +384,7 @@ succeeds, leaving the v1 backup.
 
 ### F6 · CLI and `makemigrations` for Rust · ⭐⭐⭐⭐★
 
-`savekit init` (`savekit/migrations/` folder, schema dump test), `makemigrations` (diff +
+`upsave init` (`upsave/migrations/` folder, schema dump test), `makemigrations` (diff +
 generation of the `.rs` with frozen structs and copy function), `migrate <folder> [--dry-run]
 [--allow-destructive]`, `inspect <file>` (header and metadata), `verify <file>`.
 
@@ -400,9 +400,9 @@ payload and optionally the metadata.
 **Done when.** The same state round-trips in all formats, a file encrypted with the wrong key gives
 `DecryptFailed`, and a JSON file stays readable in a text editor.
 
-### F8 · GDExtension `savekit-godot` · ⭐⭐⭐★★
+### F8 · GDExtension `upsave-godot` · ⭐⭐⭐★★
 
-`SaveKit`, `SaveData`, `SaveMigration`, `SaveSlots` classes exposed to GDScript; conversion
+`Upsave`, `SaveData`, `SaveMigration`, `SaveSlots` classes exposed to GDScript; conversion
 between `SaveData`/`Dictionary` and the schema; migration chain with GDScript steps (`Callable`);
 slot list with metadata and screenshots without loading the payloads.
 
@@ -421,7 +421,7 @@ until the migration exists.
 
 ### F10 · C# support · ⭐⭐⭐★★
 
-Typed `SaveKit.cs` wrapper, C# `SaveData` classes recognized by the EditorPlugin (the `[Export]`
+Typed `Upsave.cs` wrapper, C# `SaveData` classes recognized by the EditorPlugin (the `[Export]`
 properties show up in `get_property_list`), and generation of the migrations in `.cs` as an
 alternative to `.gd`.
 
@@ -482,7 +482,7 @@ Checked on 2026-11-05. Most features come from the authors' own pages: none of t
 | **bevy_save** | Reflection-based migrations for Bevy, with a version per type |
 | **savefile** | Versioned binary serialization with a schema check on load |
 
-### What savekit adds
+### What upsave adds
 
 In all of them the developer writes each migration by hand, and the library only runs the chain in
 order. None of them:
@@ -520,7 +520,6 @@ Sources: [SaveGuard](https://forum.godotengine.org/t/saveguard-save-slots-migrat
 
 | ID | Question | Needed by |
 |----|----------|-----------|
-| **Q-NAME** | Final name. Taken by Godot save addons: `savekit`, `saveguard`, `saveforge`, `saveflow`. Free on crates.io and the Godot Asset Library, and not found as a Godot addon, on 2026-11-05: `evosave` (proposed), `saveshift`, `savemorph`, `upsave`, `savelift`, `savemend`, `gdsavekit`, `gdkeep`, `migrasave` | F1 |
 | **Q-MSRV** | Minimum supported Rust version | F1 |
 | **Q-GODOT** | Minimum Godot version (4.3+ for stable gdext?) | F8 |
 | **Q-DIGEST** | SHA-256 default (proposed) or BLAKE3 (faster, less known) | F2 |
@@ -528,12 +527,12 @@ Sources: [SaveGuard](https://forum.godotengine.org/t/saveguard-save-slots-migrat
 | **Q-DOWN** | Are backward migrations needed? Proposal: no, the per-version backups are enough | F5 |
 | **Q-CS-MIG** | Are C# migrations needed, or are the `.gd` ones enough for C# projects too? | F10 |
 | **Q-PLATFORMS** | Which platforms besides Linux, Windows, macOS (Android, iOS, Web) | F11 |
-| **Q-ZIPVER** | On promotion the zip must become `savekit-addon-vX.Y.Z.zip` with the same version in `plugin.cfg`, without rebuilding. `release.yml` of Berack96/workflows (`v1.0.0`) renames the promoted files and accepts `artifact` with `from` too: the zip name comes by itself, `plugin.cfg` needs a job that repacks the zip before the promotion | F11 |
+| **Q-ZIPVER** | On promotion the zip must become `upsave-addon-vX.Y.Z.zip` with the same version in `plugin.cfg`, without rebuilding. `release.yml` of Berack96/workflows (`v1.0.0`) renames the promoted files and accepts `artifact` with `from` too: the zip name comes by itself, `plugin.cfg` needs a job that repacks the zip before the promotion | F11 |
 | **Q-PUBLISH** | Publish on the Godot Asset Library too, or only in the GitHub releases | F11 |
 | **Q-AUTOSAVE** | Autosave built in (interval, on scene change, on quit) or left to the game | F8 |
 | **Q-SLOT-UI** | A ready-made slot menu (list, save, load, delete) for who does not want to build one | F9 |
 | **Q-NODES** | Automatic saving of the nodes of a scene (a saveable group, exported properties, re-instancing of missing nodes) on top of `SaveData`: the easiest path for who programs little | F8 |
 | **Q-ASYNC** | Save and load from GDScript on a thread, with a signal at the end, so the game does not freeze | F8 |
 | **Q-SETTINGS** | A settings file apart from the saves (audio, video, controls), with the same migrations | F8 |
-| **Q-INSPECTOR** | An editor dock to open a save file and see header, metadata and data, like `savekit inspect` | F9 |
+| **Q-INSPECTOR** | An editor dock to open a save file and see header, metadata and data, like `upsave inspect` | F9 |
 | **Q-RESOURCES** | No Godot Resources or objects created from a save file, only the data of the schema: a save shared online must not run code | F8 |
