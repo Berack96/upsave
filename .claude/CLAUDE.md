@@ -16,7 +16,7 @@ Code, comments, docstrings, CLI help, commit messages, PR titles and description
 - **Bare minimum**: of what was asked, implement the smallest version that works; bugs found along the way are reported at the end of the work, not fixed on your own initiative. Before declaring done, self-check the diff with the `minimal-diff` skill.
 - **Do not be minimal on**: input validation at trust boundaries, error handling that prevents data loss, security measures, basic accessibility, anything explicitly requested.
 - **Autonomy**: proceed without asking for confirmation on code changes; ask only if two readings of the task lead to substantially different work.
-- **Git**: do not commit or push unless explicitly asked. The main branch is `main` and work happens on dedicated branches merged via PR. Commits and PR titles follow Conventional Commits: types `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `ci`; scope, mandatory in PR titles, `<scope-1>`, `<scope-2>`.
+- **Git**: do not commit or push unless explicitly asked. The main branch is `main` and work happens on dedicated branches merged via PR. Commits and PR titles follow Conventional Commits: types `feat`, `fix`, `refactor`, `docs`, `test`, `chore`, `ci`; scope, mandatory in PR titles, `core`, `derive`, `cli`, `godot`, `addon`, `ffi`, `csharp`, `repo`.
 
 ### When a new feature is requested
 
