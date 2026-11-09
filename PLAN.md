@@ -29,9 +29,10 @@ It is used as a **Godot addon from GDScript**, as a **NuGet package from any C# 
 5. **Format of choice**: compressed binary by default; JSON, RON, MessagePack, TOML for files a
    person can read.
 6. **Verifiable integrity**: every file carries the schema hash, a checksum of the header and a
-   digest (xxh3-64) of the final bytes. They are internal checks against corruption, so the
+   digest (xxh3-64) of the final bytes (of the canonical text, for text formats). They are internal checks against corruption, so the
    fastest algorithm is used and it is not configurable.
-7. **Optional encryption** of the payload; the header and the metadata always stay in clear.
+7. **Optional encryption** of the payload; the header and the metadata always stay in clear
+   (compressed text files are compressed as a whole, §5.2).
 
 **It does not:**
 
@@ -144,7 +145,7 @@ was written, so changing them needs no migration (§6.3).
 
 | Offset | Field | Type | Notes |
 |---|---|---|---|
-| 0 | `magic` | `[u8; 4]` | `b"UPSV"`: any tool recognizes an upsave file. Files of other games are rejected by `schema_hash` |
+| 0 | `magic` | `[u8; 4]` | `b"UPSV"`: any tool recognizes an upsave file. Files of other games are rejected by `schema_hash` (or by `FutureSchema`, if their version is higher) |
 | 4 | `container_version` | `u8` | Version of the upsave format, not of the game |
 | 5 | `flags` | `u8` | bits 0-1 compression: 0 none · 1 LZ4 frame · 2 zstd · bit 2 encrypted payload |
 | 6 | `format` | `u8` | 0 binary (`postcard`) · 1 JSON · 2 RON · 3 MessagePack · 4 TOML |
@@ -196,9 +197,13 @@ serialization: sorted keys, fixed float format). TOML has its own limits (no `nu
 the root): the schema check reports them as an error if the schema cannot be represented.
 
 By default a text file is compressed as a whole, in the standard frame format of the chosen
-compressor, so its command-line tool opens it (`lz4 -d save.json.lz4`, `zstd -d save.json.zst`). Without compression it is
-readable directly in an editor. A compressed text file has no metadata in clear: the slot list
-decompresses it, which is acceptable for a mode chosen to read the files.
+compressor, so its command-line tool opens it (`lz4 -d save.json.lz4`, `zstd -d save.json.zst`).
+Without compression it is readable directly in an editor. A compressed text file has no metadata in
+clear: the slot list decompresses it, which is acceptable for a mode chosen to read the files.
+
+The loader recognizes the file from its first bytes: `UPSV` is the binary container; the LZ4 frame
+(`04 22 4D 18`) or zstd (`28 B5 2F FD`) magic is a compressed text file, decompressed and then read
+as text; anything else is read as text, with the format from the `upsave` object.
 
 Encryption always uses the binary container of §5.1: an encrypted file is not readable anyway.
 
@@ -206,15 +211,13 @@ Encryption always uses the binary container of §5.1: an encrypted file is not r
 
 Binary `postcard`, compressed, compact and fast. The compression is chosen by the game:
 `Compression::Fast` (LZ4, the default), `Compression::Small` (zstd, smaller and slower files) or
-`Compression::None`. It works with migrations because each migration
-knows the exact structure of the previous version (the snapshot): no self-describing format is
-needed.
+`Compression::None`. It works with migrations because each migration knows the exact structure of
+the previous version (the snapshot): no self-describing format is needed.
 
 In Rust the snapshot becomes a frozen struct, so serde decodes an old file. From Godot there is no
 struct: `upsave-core` has a **schema-driven codec** that reads and writes the bytes of any version
 from its `schema.json` alone, into a dynamic value that becomes a `Dictionary` (in C#, a dictionary
-of `object`). The GDScript and C#
-migrations work on that value.
+of `object`). The GDScript and C# migrations work on that value.
 
 ---
 
@@ -385,8 +388,7 @@ Settings.save("user://settings.json", settings)
 ### Errors
 
 `WrongMagic`, `HeaderCorrupted`, `UnsupportedContainer`, `DigestMismatch`, `SchemaMismatch`,
-`FutureSchema`,
-`MissingMigration`, `DestructiveMigrationBlocked`, `DecryptFailed`, `Decode`, `Io`. In Godot they
+`FutureSchema`, `MissingMigration`, `DestructiveMigrationBlocked`, `DecryptFailed`, `Decode`, `Io`. In Godot they
 become codes in `result.error` plus a readable message, in C# an `UpsaveException` with the code.
 
 ---
@@ -451,7 +453,7 @@ when** is verified.
 
 ### F1 · Workspace and CI setup · ⭐★★★★
 
-Workspace with the five empty crates, `rust-toolchain.toml`, `deny.toml`, Rust toolchain in
+Workspace with the six empty crates, `rust-toolchain.toml`, `deny.toml`, Rust toolchain in
 `.mise.toml` and real `lint`/`lint:check`/`test` tasks.
 
 **Done when.** A PR runs fmt, clippy, tests and security, and a failure in any of them blocks it.
@@ -490,10 +492,12 @@ message, and a file written with a schema different from the registered one give
 `N-1 → N` chain with frozen structs (`#[derive(Frozen)]`), validation of the chain at startup (no
 gaps, no duplicates), `FutureSchema`, `MissingMigration`, `DESTRUCTIVE` flag, `allow_destructive`,
 per-version backup, `rewrite`. The schema-driven codec of §5.3, with the chain also on dynamic
-values, for Godot.
+values, for Godot. In the Godot-first order the codec part comes first; the frozen structs follow
+the derive of F4.
 
-**Done when.** A v1 golden file loads as v3 through two migrations, both with frozen structs and
-with the schema-driven codec alone, and the two give the same bytes once written back; with a
+**Done when.** A v1 golden file loads as v3 through two migrations with the schema-driven codec;
+once the derive exists, also with frozen structs, and the two give the same bytes once written
+back; with a
 destructive migration in the chain, loading without the flag gives `DestructiveMigrationBlocked`
 and with the flag it succeeds, leaving the v1 backup.
 
@@ -514,7 +518,8 @@ encryption of the payload with key ring and `key_id`.
 
 **Done when.** The same state round-trips in all formats, a file encrypted with the wrong key gives
 `DecryptFailed`, a file written with an old key loads and is saved again with the new one, an
-altered metadata byte in an encrypted file is rejected, and an uncompressed JSON file stays
+altered metadata byte in an encrypted file is rejected, `save_meta` on an encrypted file keeps it
+loadable, and an uncompressed JSON file stays
 readable in a text editor.
 
 ### F8 · GDExtension `upsave-godot` · ⭐⭐⭐★★
@@ -556,8 +561,8 @@ Multi-platform release of the binaries, addon zip, NuGet package, README with a 
 Rust, GDScript and C#, `docs/migrations.md`, tag `v0.1.0`, publication on crates.io and nuget.org
 from the `publish` job of `release.yml` (§8), zip uploaded to the Godot Asset Store.
 
-**Done when.** A new Godot project installs the release zip and saves and loads on Linux and
-Windows without a Rust toolchain installed.
+**Done when.** A new Godot project installs the release zip and saves and loads on Linux,
+Windows and macOS without a Rust toolchain installed.
 
 **Parallelizable:** after F1, F2 and F4 proceed in parallel; F3 and F7 after F2; F5 needs F2 and
 F4; F6 after F5; F8 and F10 after F5; F9 after F8; F11 closes.
@@ -638,7 +643,7 @@ Sources: [SaveGuard](https://forum.godotengine.org/t/saveguard-save-slots-migrat
 [Godot Save/Load System](https://cindieforge.itch.io/godot-saveload-system),
 [RescueSlot](https://shell-code.itch.io/rescueslot-lite),
 [SaveKit](https://store.godotengine.org/asset/fernforestgames/savekit/),
-[Save Engine](https://godotengine.org/asset-library/asset/edit/15102),
+[Save Engine](https://godotengine.org/asset-library/asset/15102),
 [Enhanced Save System](https://store.godotengine.org/asset/amiya-desi/enahnce-save-system/),
 [SaveFlow Lite](https://forum.godotengine.org/t/saveflow-lite-1-0-3-scene-owned-save-load-workflow-plugin-for-godot-4-6/138613),
 [version-migrate](https://github.com/ynishi/version-migrate), [bevy_save](https://github.com/hankjordan/bevy_save),
