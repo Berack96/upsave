@@ -29,13 +29,14 @@ It is used as a **Godot addon from GDScript**, as a **NuGet package from any C# 
 5. **Format of choice**: compressed binary by default; JSON, RON, MessagePack, TOML for files a
    person can read.
 6. **Verifiable integrity**: every file carries the schema hash, a checksum of the header and a
-   configurable digest (SHA-256 by default) of the final bytes.
+   digest (xxh3-64) of the final bytes. They are internal checks against corruption, so the
+   fastest algorithm is used and it is not configurable.
 7. **Optional encryption** of the payload; the header and the metadata always stay in clear.
 
 **It does not:**
 
 - It is not a database: no queries, no partial saves per record.
-- No backward (*down*) migrations in v1 (see Q-DOWN).
+- No backward (*down*) migrations: the per-version backups are enough.
 - No cloud saves.
 - Encryption, digest and checksums are not security against someone who decompiles the game: the
   key is in the game, and whoever recomputes digest and checksum can edit a save. They prevent
@@ -47,7 +48,7 @@ It is used as a **Godot addon from GDScript**, as a **NuGet package from any C# 
 
 | User | What they install | Where they define the data | Where they write the migrations |
 |---|---|---|---|
-| **GDScript** | Addon from the Asset Library or the release zip | Classes `extends SaveData` with typed `@export` | Generated `.gd` files |
+| **GDScript** | Addon from the Godot Asset Store or the release zip | Classes `extends SaveData` with typed `@export` | Generated `.gd` files |
 | **C#** (Godot .NET, Unity, .NET) | `Upsave` NuGet package | Plain C# classes marked `[Saveable]` | Generated `.cs` files |
 | **Rust** | Crate from git or crates.io | Structs with `#[derive(Saveable)]` | Generated `.rs` files |
 
@@ -126,6 +127,12 @@ In Godot the EditorPlugin also writes an index of the migrations (`upsave/migrat
 that the game loads: an exported game may remap the file names, so listing the folders is not
 reliable.
 
+**Only data, never objects.** The schema accepts only data types: primitives, strings, the Godot
+value types above, typed arrays and dictionaries, nested `SaveData`. A class that exports an
+`Object`, `Resource`, `Node` or `Callable` stops the generation of the migration with an error, and
+files are decoded only by the upsave codec, never by `bytes_to_var_with_objects` or `str_to_var`:
+a tampered save shared online cannot create an object or run code.
+
 Encryption key, format and compression are not part of the schema: the header says how each file
 was written, so changing them needs no migration (§6.3).
 
@@ -133,22 +140,21 @@ was written, so changing them needs no migration (§6.3).
 
 ## 5. File format (container v1)
 
-### 5.1 Binary header (67 bytes, fixed, little-endian)
+### 5.1 Binary header (58 bytes, fixed, little-endian)
 
 | Offset | Field | Type | Notes |
 |---|---|---|---|
 | 0 | `magic` | `[u8; 4]` | `b"UPSV"`: any tool recognizes an upsave file. Files of other games are rejected by `schema_hash` |
 | 4 | `container_version` | `u8` | Version of the upsave format, not of the game |
-| 5 | `flags` | `u8` | bit 0 compressed payload · bit 1 encrypted payload |
+| 5 | `flags` | `u8` | bits 0-1 compression: 0 none · 1 LZ4 frame · 2 zstd · bit 2 encrypted payload |
 | 6 | `format` | `u8` | 0 binary (`postcard`) · 1 JSON · 2 RON · 3 MessagePack · 4 TOML |
-| 7 | `digest_algo` | `u8` | 0 none · 1 CRC32 · 2 xxh3-64 · 3 SHA-256 (default) · 4 BLAKE3; ignored if encrypted |
-| 8 | `key_id` | `u8` | Which key of the game's key ring encrypted the payload; 0 if not encrypted |
-| 9 | `schema_version` | `u16` | Number of the migration the file was written with |
-| 11 | `meta_len` | `u32` | Length of the metadata; must not exceed the file size |
-| 15 | `schema_hash` | `[u8; 16]` | BLAKE3 of the schema of version `schema_version`, truncated |
-| 31 | `digest` / `nonce` | `[u8; 32]` | Not encrypted: digest of `meta + payload`, shorter algorithms zero-padded. Encrypted: the 24-byte nonce, zero-padded |
-| 63 | `header_crc` | `u32` | CRC32 of bytes 0..63 |
-| 67 | `meta` | `meta_len` bytes | Slot name, date, play time, free fields, optional screenshot. Always in clear |
+| 7 | `key_id` | `u8` | Which key of the game's key ring encrypted the payload; 0 if not encrypted |
+| 8 | `schema_version` | `u16` | Number of the migration the file was written with |
+| 10 | `meta_len` | `u32` | Length of the metadata; must not exceed the file size |
+| 14 | `schema_hash` | `[u8; 16]` | BLAKE3 of the schema of version `schema_version`, truncated |
+| 30 | `digest` / `nonce` | `[u8; 24]` | Not encrypted: xxh3-64 of `meta + payload`, zero-padded. Encrypted: the 24-byte nonce |
+| 54 | `header_crc` | `u32` | CRC32 of bytes 0..54 |
+| 58 | `meta` | `meta_len` bytes | Slot name, date, play time, free fields, optional screenshot. Always in clear |
 | … | `payload` | rest of the file | Game state in the chosen format, compressed and/or encrypted |
 
 **Order of the transformations when writing:** serialize → compress → encrypt → compute the digest
@@ -157,8 +163,8 @@ which also verifies → decompress → deserialize → migrate. A corrupted file
 touching the decompressor or the deserializer.
 
 When the payload is encrypted the digest is not needed: XChaCha20-Poly1305 already authenticates
-the payload, and it authenticates the header (bytes 0..31) and the metadata too, passed as
-associated data. So the same 32 bytes hold either the digest or the nonce.
+the payload, and it authenticates the header (bytes 0..30) and the metadata too, passed as
+associated data. So the same 24 bytes hold either the digest or the nonce.
 
 **Checks:**
 
@@ -189,8 +195,8 @@ of the document, with the same fields (hash and digest in hexadecimal), followed
 serialization: sorted keys, fixed float format). TOML has its own limits (no `null`, no array at
 the root): the schema check reports them as an error if the schema cannot be represented.
 
-By default a text file is compressed as a whole, in a standard frame format (Q-COMPRESS) that the
-command-line tool of the compressor opens (`lz4 -d save.json.lz4`). Without compression it is
+By default a text file is compressed as a whole, in the standard frame format of the chosen
+compressor, so its command-line tool opens it (`lz4 -d save.json.lz4`, `zstd -d save.json.zst`). Without compression it is
 readable directly in an editor. A compressed text file has no metadata in clear: the slot list
 decompresses it, which is acceptable for a mode chosen to read the files.
 
@@ -198,7 +204,9 @@ Encryption always uses the binary container of §5.1: an encrypted file is not r
 
 ### 5.3 Default format
 
-Binary `postcard`, compressed, compact and fast. It works with migrations because each migration
+Binary `postcard`, compressed, compact and fast. The compression is chosen by the game:
+`Compression::Fast` (LZ4, the default), `Compression::Small` (zstd, smaller and slower files) or
+`Compression::None`. It works with migrations because each migration
 knows the exact structure of the previous version (the snapshot): no self-describing format is
 needed.
 
@@ -222,10 +230,12 @@ migrations work on that value.
      GDScript) with a `TODO` comment to review;
    - **removed** fields, **narrowed types** (e.g. `i64 → i32`) and **removed enum variants** mark
      the migration `destructive = true`;
-   - **renames** cannot be guessed (a rename and "removed + added" are identical): they are
-     declared with `#[upsave(renamed_from = "hp")]` in Rust or `@export_custom`/an equivalent
-     annotation in GDScript (see Q-GD-RENAME). Without a declaration they become removal +
-     addition, hence destructive.
+   - **renames** cannot be guessed (a rename and "removed + added" are identical), so the
+     generation is **interactive**: it lists everything removed and added and, for each removed
+     field with an added field of compatible type, asks *"was `hp` renamed to `health`?"* (a prompt
+     in the CLI and the `dotnet` tool, a dialog with checkboxes in the Godot editor). A confirmed
+     rename is copied and is not destructive. In Rust, `#[upsave(renamed_from = "hp")]` declares it
+     for the non-interactive CI.
 
 Generated Rust example (`0002_add_inventory/migration.rs`):
 
@@ -316,7 +326,7 @@ struct GameState { player: Player, seed: u64 }
 let kit = Upsave::<GameState>::builder()
     .migrations(upsave::include_migrations!("upsave/migrations"))
     .format(Format::Binary)         // default, compressed
-    .digest(Digest::Sha256)
+    .compression(Compression::Fast) // default; Small, None
     .keys(KeyRing::new(2, key_v2).old(1, key_v1)) // optional
     .backups(3)
     .build()?;
@@ -356,9 +366,26 @@ kit.Save(path, data, new SaveMeta { SlotName = "Game 1" });
 var result = kit.Load(path, new LoadOptions { AllowDestructive = false });
 ```
 
+### Settings
+
+A settings file apart from the saves (audio, video, controls): JSON, no compression, no
+encryption, no backups. By default it is **tolerant** instead of migrated: unknown keys are
+ignored, missing keys or keys of the wrong type take the default, so a changed setting at worst
+goes back to its default. Migrations can be turned on, and then it behaves like a save with its
+own migrations folder.
+
+```gdscript
+class_name GameSettings extends SaveData
+@export var volume: float = 0.8
+
+var settings := Settings.load("user://settings.json", GameSettings)  # never fails
+Settings.save("user://settings.json", settings)
+```
+
 ### Errors
 
-`WrongMagic`, `HeaderCorrupted`, `UnsupportedContainer`, `DigestMismatch`, `SchemaMismatch`, `FutureSchema`,
+`WrongMagic`, `HeaderCorrupted`, `UnsupportedContainer`, `DigestMismatch`, `SchemaMismatch`,
+`FutureSchema`,
 `MissingMigration`, `DestructiveMigrationBlocked`, `DecryptFailed`, `Decode`, `Io`. In Godot they
 become codes in `result.error` plus a readable message, in C# an `UpsaveException` with the code.
 
@@ -376,10 +403,15 @@ become codes in `result.error` plus a readable message, in C# an `UpsaveExceptio
   associated data. The game provides a key ring; `key_id` says which key wrote the file.
 - **Metadata:** variable length, always in clear, never migrated; `save_meta` rewrites it without
   touching the payload (§5.1).
-- **Default:** compressed binary. Text formats on request, compressed by default.
-- **Cargo features:** `binary` (default), `json`, `ron`, `msgpack`, `toml`, `encrypt`, `sha2`.
-  BLAKE3 (schema hash) and the compressor are always included. The Godot addon and the NuGet
+- **Default:** binary compressed with LZ4. Text formats on request, compressed by default.
+- **Cargo features:** `binary` (default), `json`, `ron`, `msgpack`, `toml`, `zstd`, `encrypt`.
+  BLAKE3 (schema hash), xxh3 (digest) and LZ4 are always included. The Godot addon and the NuGet
   package are built with all of them.
+- **Minimum Godot version:** 4.4, for the typed `Dictionary`.
+- **Platforms:** Linux, Windows, macOS in v1; Android next, then Web (§12).
+- **C# target:** `netstandard2.1` only: Unity, Godot .NET and .NET 8+ all load it.
+- **Synchronous API in v1:** `save_async`/`load_async` on a real thread come later, next to the
+  synchronous methods (§12). In GDScript, `await` without a thread would still freeze the game.
 - **MSRV:** the stable Rust of the moment of F1, pinned in `rust-toolchain.toml` and in
   `rust-version`.
 - **CI:** the workflows already in the repo, which call `Berack96/workflows`: `pr.yml` (tests +
@@ -404,7 +436,11 @@ become codes in `result.error` plus a readable message, in C# an `UpsaveExceptio
   `cargo publish --workspace --allow-dirty`. The addon zip is built in `preview.yml` as
   `upsave-addon-<tag>.zip`, with the tag in `plugin.cfg` too, and the promotion reuses it without
   rebuilding: the compiled library does not contain the version, which is only in the zip name and
-  in `plugin.cfg` (see Q-ZIPVER).
+  in `plugin.cfg`. `release.yml` of Berack96/workflows (`v1.0.0`) renames the promoted zip by
+  itself; a job repacks it before the promotion to write the final version in `plugin.cfg`.
+- **Godot Asset Store:** the same release zip is uploaded by hand to store.godotengine.org at every
+  release, until the store has an API to automate it. The legacy Asset Library is skipped: it
+  downloads the repository archive, without the compiled libraries.
 
 ---
 
@@ -422,11 +458,11 @@ Workspace with the five empty crates, `rust-toolchain.toml`, `deny.toml`, Rust t
 
 ### F2 · Container v1 · ⭐⭐⭐★★
 
-67-byte header with `header_crc`, metadata, binary format, compression, configurable digest
-(CRC32, xxh3, SHA-256, BLAKE3), `encode`, `load` without migrations, `read_meta`. Specification in
+58-byte header with `header_crc`, metadata, binary format, LZ4 and zstd compression, xxh3
+digest, `encode`, `load` without migrations, `read_meta`. Specification in
 `docs/format.md`, golden files in `tests/golden/`.
 
-**Done when.** Round-trip with the same value for every digest algorithm, an altered byte in the
+**Done when.** Round-trip with the same value for every compression, an altered byte in the
 payload gives `DigestMismatch` and in the header `HeaderCorrupted`, a `meta_len` larger than the
 file gives an error without allocating, `read_meta` does not read the payload and the v1 golden
 file still loads.
@@ -442,8 +478,8 @@ metadata leaving the payload bytes identical.
 ### F4 · Schema, hash and derive · ⭐⭐⭐⭐★
 
 `#[derive(Saveable)]`: canonical description of the schema (structs, enums, primitives, `String`,
-`Vec`, `Option`, sorted maps, the Godot value types of §4), BLAKE3 hash, `schema_hash` written and verified on load,
-`renamed_from`, `compile_error!` when a type changes from the snapshot.
+`Vec`, `Option`, sorted maps, the Godot value types of §4), BLAKE3 hash, `schema_hash` written and
+verified on load, `renamed_from`, `compile_error!` when a type changes from the snapshot.
 
 **Done when.** Changing a field of a test struct makes compilation fail with the `makemigrations`
 message, and a file written with a schema different from the registered one gives
@@ -486,16 +522,18 @@ readable in a text editor.
 `Upsave`, `SaveData`, `SaveMigration`, `SaveSlots` classes exposed to GDScript; conversion
 between `SaveData`/`Dictionary` and the schema; migration chain with GDScript steps (`Callable`);
 slot list with metadata and screenshots without loading the payloads; migrations loaded from
-`index.tres`.
+`index.tres`; `Autosave` node (interval, scene change, quit, app paused on mobile); `Settings`
+(§7).
 
-**Done when.** The `examples/godot-demo` project saves, lists the slots and reloads migrating from
-a previous version using only GDScript.
+**Done when.** The `examples/godot-demo` project saves, autosaves, lists the slots in its example
+slot menu and reloads migrating from a previous version using only GDScript, and its settings
+survive a changed type by falling back to the default.
 
 ### F9 · EditorPlugin: diff and GDScript generator · ⭐⭐⭐⭐★
 
 Editor panel with the state of the schema, readable diff, "Generate migration" button that writes
-`NNNN_name/{schema.json, migration.gd}` and updates `index.tres`, `_build()` hook that blocks the start if a migration is
-missing, `cli.gd` for headless CI.
+`NNNN_name/{schema.json, migration.gd}` and updates `index.tres`, rename dialog (§6.1), `_build()`
+hook that blocks the start if a migration is missing, `cli.gd` for headless CI.
 
 **Done when.** Adding an `@export` to a `SaveData` class shows the diff in the panel, the button
 generates a migration that the game applies on the next load, the same works in an exported build,
@@ -516,7 +554,7 @@ Rust.
 
 Multi-platform release of the binaries, addon zip, NuGet package, README with a quick start for
 Rust, GDScript and C#, `docs/migrations.md`, tag `v0.1.0`, publication on crates.io and nuget.org
-from the `publish` job of `release.yml` (§8), possibly the Godot Asset Library.
+from the `publish` job of `release.yml` (§8), zip uploaded to the Godot Asset Store.
 
 **Done when.** A new Godot project installs the release zip and saves and loads on Linux and
 Windows without a Rust toolchain installed.
@@ -538,11 +576,11 @@ come after.
 | The derive sees only the tokens of its own struct, not the nested types | Per-type check at build time, full check in the dump test and in `makemigrations` |
 | Codegen of frozen structs with nested types, generics, types from other crates | v1 limited to structs, enums, primitives, `String`, `Vec`, `Option`, maps; the rest gives a clear error |
 | Untyped `Dictionary` and `Array` in GDScript cannot be introspected | The outer type is tracked; the guide recommends typed arrays and nested `SaveData` classes |
-| Compatibility between versions of Godot and gdext | Minimum Godot version declared (Q-GODOT) and CI that imports the demo project |
-| Platforms without threads or with limited GDExtension (Web, mobile) | Out of v1 (Q-PLATFORMS). Many Godot games, game jams on itch.io above all, are exported for the browser: the README says it clearly at the top |
+| Compatibility between versions of Godot and gdext | Minimum Godot version declared (4.4) and CI that imports the demo project |
+| Platforms without threads or with limited GDExtension (Web, mobile) | Out of v1 (§12). Many Godot games, game jams on itch.io above all, are exported for the browser: the README says it clearly at the top |
 | The schema-driven codec and the frozen structs read the same bytes in two different ways | One codec in `upsave-core`, and golden tests that decode every golden file both ways (F5) |
 | Unsigned macOS libraries can be blocked by Gatekeeper when the addon is downloaded | Check in F11 on a clean Mac; if blocked, sign and notarize in the release CI, or document how to unblock |
-| Unity with IL2CPP, and iOS, need the native library linked statically | Out of the first NuGet release (Q-CS-TARGETS); the C ABI of `upsave-ffi` already allows it |
+| Unity with IL2CPP, and iOS, need the native library linked statically | Out of the first NuGet release (§12); the C ABI of `upsave-ffi` already allows it |
 | Exported Godot games may not include `schema.json` files, or remap file names | `index.tres` generated by the EditorPlugin, and the F9 check on an exported build |
 
 ---
@@ -590,10 +628,9 @@ order. None of them:
 Already in this plan, as in the others: slots with metadata and screenshot, digest with fallback to
 a backup, atomic writes, backups, binary and text formats, encryption.
 
-Not in this plan yet, found in the others: autosave (Q-AUTOSAVE), a ready-made slot menu
-(Q-SLOT-UI), automatic saving of the nodes of a scene (Q-NODES), save and load without freezing the
-game from GDScript (Q-ASYNC), a settings file apart from the saves (Q-SETTINGS), an editor dock to
-inspect save files (Q-INSPECTOR), no Resources or objects created from a save file (Q-RESOURCES).
+Also in this plan, found in the others: an autosave node, an example slot menu, a settings file
+apart from the saves. After v1 (§12): automatic saving of the nodes of a scene, save and load
+without freezing the game, an editor dock to inspect save files.
 
 Sources: [SaveGuard](https://forum.godotengine.org/t/saveguard-save-slots-migrations-and-corruption-recovery-for-godot-4/145403),
 [SaveForge](https://saturnkm.itch.io/saveforge), [EasyStore](https://github.com/IUXGames/EasyStore),
@@ -609,23 +646,13 @@ Sources: [SaveGuard](https://forum.godotengine.org/t/saveguard-save-slots-migrat
 
 ---
 
-## 12. Open questions
+## 12. After v1
 
-| ID | Question | Needed by |
-|----|----------|-----------|
-| **Q-GODOT** | Minimum Godot version (4.3+ for stable gdext?) | F8 |
-| **Q-DIGEST** | SHA-256 default (proposed) or BLAKE3 (faster, less known) | F2 |
-| **Q-COMPRESS** | LZ4 frame (faster) or zstd (smaller files), both with a standard command-line tool | F2 |
-| **Q-GD-RENAME** | How a rename is declared in GDScript (annotation, comment, metadata in the snapshot) | F9 |
-| **Q-DOWN** | Are backward migrations needed? Proposal: no, the per-version backups are enough | F5 |
-| **Q-CS-TARGETS** | Which .NET targets (`netstandard2.1` for Unity, `net8.0`+) and whether Unity IL2CPP/iOS are in the first release | F10 |
-| **Q-PLATFORMS** | Which platforms besides Linux, Windows, macOS (Android, iOS, Web) | F11 |
-| **Q-ZIPVER** | On promotion the zip must become `upsave-addon-vX.Y.Z.zip` with the same version in `plugin.cfg`, without rebuilding. `release.yml` of Berack96/workflows (`v1.0.0`) renames the promoted files and accepts `artifact` with `from` too: the zip name comes by itself, `plugin.cfg` needs a job that repacks the zip before the promotion | F11 |
-| **Q-PUBLISH** | Publish on the Godot Asset Library too, or only in the GitHub releases | F11 |
-| **Q-AUTOSAVE** | Autosave built in (interval, on scene change, on quit) or left to the game | F8 |
-| **Q-SLOT-UI** | A ready-made slot menu (list, save, load, delete) for who does not want to build one | F9 |
-| **Q-NODES** | Automatic saving of the nodes of a scene (a saveable group, exported properties, re-instancing of missing nodes) on top of `SaveData`: the easiest path for who programs little | F8 |
-| **Q-ASYNC** | Save and load from GDScript on a thread, with a signal at the end, so the game does not freeze | F8 |
-| **Q-SETTINGS** | A settings file apart from the saves (audio, video, controls), with the same migrations | F8 |
-| **Q-INSPECTOR** | An editor dock to open a save file and see header, metadata and data, like `upsave inspect` | F9 |
-| **Q-RESOURCES** | No Godot Resources or objects created from a save file, only the data of the schema: a save shared online must not run code | F8 |
+| Item | What |
+|---|---|
+| **Async** | `save_async`/`load_async` on a thread, with a signal at the end, so big saves do not freeze the game |
+| **Nodes** | Automatic saving of the nodes of a scene (saveable group, exported properties, re-instancing of missing nodes) on top of `SaveData` |
+| **Inspector** | Editor dock to open a save file and see header, metadata and data; until then `cli.gd -- inspect` |
+| **Slot menu in the addon** | The example slot menu of the demo as a ready scene, if people ask for it |
+| **Platforms** | Android, then Web (gdext on Web is experimental), then iOS and Unity IL2CPP with a statically linked library |
+| **Asset Store upload** | Automated from `release.yml` once the store has an API |
