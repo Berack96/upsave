@@ -53,6 +53,7 @@ deserializer.
 | `container_version`, `format`, compression and the other bits of `flags` are known (zstd needs the `zstd` cargo feature) | `UnsupportedContainer` |
 | The payload is not encrypted (this version has no keys) | `DecryptFailed` |
 | `meta_len` fits in the file and `digest` matches | `DigestMismatch` |
+| The decompressed payload is at most `Limits::max_payload` bytes, 256 MiB by default | `PayloadTooLarge` |
 | Metadata and payload decode as the expected types | `Decode` |
 
 The slot list reads only the header and the metadata (`read_meta`): it checks `header_crc` but not
@@ -69,7 +70,8 @@ the new header and metadata, with the digest computed again.
   older ones move to `<name>.bak2` … `<name>.bakN`; the oldest is dropped. A previous file that
   fails the checks is not kept as a backup.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
-  in order and returns the first one that loads.
+  in order and returns the first one that loads. A file over the size limit is not replaced by a
+  backup: it gives `PayloadTooLarge`.
 
 ## Golden files
 

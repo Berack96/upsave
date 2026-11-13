@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 use crate::container::split;
-use crate::{Loaded, Meta, Result, decode, replace_meta};
+use crate::{Error, Limits, Loaded, Meta, Result, decode_with, replace_meta};
 
 /// Which file `load_or_recover` loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,13 +55,25 @@ pub fn load_or_recover<T: DeserializeOwned>(
     path: impl AsRef<Path>,
     backups: u32,
 ) -> Result<(Loaded<T>, Source)> {
+    load_or_recover_with(path, backups, &Limits::default())
+}
+
+/// `load_or_recover` with the given limits instead of the default ones.
+/// A file over the limits gives `PayloadTooLarge` without trying the backups.
+pub fn load_or_recover_with<T: DeserializeOwned>(
+    path: impl AsRef<Path>,
+    backups: u32,
+    limits: &Limits,
+) -> Result<(Loaded<T>, Source)> {
     let path = path.as_ref();
-    let error = match load(path) {
+    let error = match load(path, limits) {
         Ok(loaded) => return Ok((loaded, Source::Main)),
+        // Not corruption: a backup would silently roll the player back.
+        Err(error @ Error::PayloadTooLarge { .. }) => return Err(error),
         Err(error) => error,
     };
     for n in 1..=backups {
-        if let Ok(loaded) = load(&backup_path(path, n)) {
+        if let Ok(loaded) = load(&backup_path(path, n), limits) {
             return Ok((loaded, Source::Backup(n)));
         }
     }
@@ -75,8 +87,8 @@ pub fn save_meta(path: impl AsRef<Path>, meta: &Meta) -> Result<()> {
     write_atomic(path, &bytes)
 }
 
-fn load<T: DeserializeOwned>(path: &Path) -> Result<Loaded<T>> {
-    decode(&fs::read(path)?)
+fn load<T: DeserializeOwned>(path: &Path, limits: &Limits) -> Result<Loaded<T>> {
+    decode_with(&fs::read(path)?, limits)
 }
 
 /// `write_atomic` with the content written by `write`, so tests can interrupt it.
