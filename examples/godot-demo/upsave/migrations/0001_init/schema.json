@@ -1,0 +1,5 @@
+{"root":{"ref":"GameData"},"types":{"GameData":{"struct":[
+  {"name":"name","type":"string"},
+  {"name":"level","type":"i64"},
+  {"name":"gold","type":"i64"}
+]}}}

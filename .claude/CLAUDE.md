@@ -49,11 +49,11 @@ mise run setup                    # git hooks and rules of the repo
 mise run lint                     # cargo fmt + clippy with warnings as errors
 mise run lint:check               # format check only (pre-commit hook)
 mise run test                     # cargo test on the whole workspace, all features, then test:godot
-mise run test:godot               # build the addon, run the GDScript tests in headless Godot (Linux)
+mise run test:godot               # build the addon, run the GDScript tests and the demo check in headless Godot (Linux)
 ```
 
 **Tests**: `mise run test` (`cargo test --workspace --all-features`, then the GDScript tests of `tests/godot/`). Do not invent test commands beyond these.
 
 ## Architecture
 
-Cargo workspace with the crates in `crates/`. Toolchain pinned in `rust-toolchain.toml` and `.mise.toml` (keep them in sync), license and source rules of the dependencies in `deny.toml`. Only `upsave-godot` may depend on `godot`: everything else is tested with plain `cargo test`. `addons/upsave/` is the Godot addon (its `bin/` is filled by the build); `tests/godot/` is a Godot project whose `tests/test_*.gd` are run by `run_tests.gd`, with migrations written by hand under `upsave/migrations/`.
+Cargo workspace with the crates in `crates/`. Toolchain pinned in `rust-toolchain.toml` and `.mise.toml` (keep them in sync), license and source rules of the dependencies in `deny.toml`. Only `upsave-godot` may depend on `godot`: everything else is tested with plain `cargo test`. `addons/upsave/` is the Godot addon (its `bin/` is filled by the build); `tests/godot/` is a Godot project whose `tests/test_*.gd` are run by `run_tests.gd`, with migrations written by hand under `upsave/migrations/`. `examples/godot-demo/` is the demo project, checked by its `check.gd`; its `index.tres` and `example_saves/old_game.sav` (a save of version 1) were generated once and are committed.

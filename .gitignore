@@ -18,3 +18,7 @@ Thumbs.db
 /tests/godot/addons/
 .godot/
 /tests/godot/.saves/
+
+# Godot demo: the addon copied into it, its import cache and the saves of its check
+/examples/godot-demo/addons/
+/examples/godot-demo/.saves/
