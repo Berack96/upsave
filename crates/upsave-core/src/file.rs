@@ -54,3 +54,35 @@ fn write_atomic_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()
     let _ = (path, write);
     todo!()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn interrupted(file: &mut File) -> io::Result<()> {
+        file.write_all(b"half of the new")?;
+        Err(io::Error::other("crash"))
+    }
+
+    #[test]
+    fn interrupted_write_leaves_the_previous_file_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slot1.sav");
+        std::fs::write(&path, b"previous save").unwrap();
+
+        assert!(matches!(
+            write_atomic_with(&path, interrupted),
+            Err(crate::Error::Io(_))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous save");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn interrupted_first_write_leaves_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slot1.sav");
+        assert!(write_atomic_with(&path, interrupted).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
