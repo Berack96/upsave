@@ -60,6 +60,30 @@ pub fn encode<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<V
     assemble(header, meta, &payload)
 }
 
+/// Default of `Limits::max_payload`: 256 MiB.
+pub const DEFAULT_MAX_PAYLOAD: usize = 256 * 1024 * 1024;
+
+/// Bounds that protect decoding from crafted files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Largest payload accepted once decompressed, in bytes.
+    pub max_payload: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_payload: DEFAULT_MAX_PAYLOAD,
+        }
+    }
+}
+
+/// `decode` with the given limits instead of the default ones.
+pub fn decode_with<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loaded<T>> {
+    let _ = (bytes, limits);
+    todo!()
+}
+
 /// Verifies and decodes a whole container.
 pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>> {
     let (header, meta, payload) = split(bytes)?;

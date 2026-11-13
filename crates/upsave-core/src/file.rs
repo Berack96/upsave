@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 use crate::container::split;
-use crate::{Loaded, Meta, Result, decode, replace_meta};
+use crate::{Limits, Loaded, Meta, Result, decode, replace_meta};
 
 /// Which file `load_or_recover` loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,16 @@ pub fn load_or_recover<T: DeserializeOwned>(
         }
     }
     Err(error)
+}
+
+/// `load_or_recover` with the given limits instead of the default ones.
+pub fn load_or_recover_with<T: DeserializeOwned>(
+    path: impl AsRef<Path>,
+    backups: u32,
+    limits: &Limits,
+) -> Result<(Loaded<T>, Source)> {
+    let _ = (path, backups, limits);
+    todo!()
 }
 
 /// Replaces the metadata of the file at `path`, leaving the payload bytes as they are.

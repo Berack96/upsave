@@ -18,6 +18,9 @@ pub enum Error {
     /// The payload is encrypted and the key is missing or wrong.
     #[error("the file cannot be decrypted")]
     DecryptFailed,
+    /// The decompressed payload would be larger than `Limits::max_payload`.
+    #[error("the data is larger than the limit of {limit} bytes")]
+    PayloadTooLarge { limit: usize },
     /// The data could not be serialized.
     #[error("cannot encode the data: {0}")]
     Encode(String),
