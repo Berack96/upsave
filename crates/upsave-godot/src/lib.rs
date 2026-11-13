@@ -3,6 +3,7 @@
 use godot::prelude::*;
 
 mod classes;
+mod convert;
 
 struct UpsaveExtension;
 
