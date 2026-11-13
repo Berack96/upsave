@@ -255,3 +255,54 @@ func test_the_chain_saved_as_a_resource_works() -> void:
 	var result := upsave.load(path(), {"allow_destructive": true})
 	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
 	done()
+
+
+func test_a_struct_inside_an_enum_loads_as_its_class() -> void:
+	var migration := SaveMigration.new()
+	migration.version = 1
+	migration.name = "init"
+	migration.schema = JSON.stringify({
+		"root": {"ref": "Holder"},
+		"types": {
+			"Holder": {"struct": [{"name": "choice", "type": {"ref": "Choice"}}]},
+			"Choice": {"enum": [
+				{"name": "Empty", "fields": []},
+				{"name": "Pet", "fields": [{"name": "pet", "type": {"ref": "PetData"}}]},
+			]},
+			"PetData": {"struct": [
+				{"name": "species", "type": "string"},
+				{"name": "lives", "type": "i64"},
+			]},
+		},
+	})
+	var migrations := SaveMigrations.new()
+	migrations.migrations = [migration] as Array[SaveMigration]
+	var upsave := Upsave.new()
+	upsave.migrations = migrations
+
+	var holder := Holder.new()
+	var pet := PetData.new()
+	pet.species = "dog"
+	holder.choice = {"variant": "Pet", "pet": pet}
+	check_eq(upsave.save(path(), holder, {}).error, Upsave.OK, "save")
+	var result := upsave.load(path(), {})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	if result.data is Holder:
+		check_eq(result.data.choice.get("variant"), "Pet", "variant")
+		check(result.data.choice.get("pet") is PetData, "the pet is a PetData")
+	done()
+
+
+func test_negative_settings_are_errors() -> void:
+	kit().save(path(), player(), {})
+	var upsave := kit()
+	upsave.max_payload = -1
+	var result := upsave.load(path(), {})
+	check(result.error != Upsave.OK and result.error != Upsave.ERR_PAYLOAD_TOO_LARGE, "load: %d" % result.error)
+	check(result.message.contains("max_payload"), "the message names the setting: %s" % result.message)
+	upsave = kit()
+	upsave.backups = -1
+	result = upsave.save(path(), player(), {})
+	check(result.error != Upsave.OK, "save")
+	check(result.message.contains("backups"), "the message names the setting: %s" % result.message)
+	done()
