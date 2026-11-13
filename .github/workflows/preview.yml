@@ -1,4 +1,4 @@
-# Push to main: preview tag `vYYYY.MM-preview.NNN` and pre-release.
+# Push to main: preview tag `vYYYY.MM-preview.NNN` and pre-release; only the latest three preview tags are kept.
 name: Preview
 
 on:
@@ -21,3 +21,4 @@ jobs:
       tag: v{YYYY}.{MM}-preview.{NNN}
       release-tag: v{X}.{Y}.{Z}
       github-release: prerelease
+      prune-keep: 3
