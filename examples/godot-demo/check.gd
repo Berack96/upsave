@@ -13,6 +13,11 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_clean(SAVES)
+	var script: GDScript = load("res://main.gd")
+	if script == null or not script.can_instantiate():
+		print("FAIL the main script does not compile")
+		quit(1)
+		return
 	var main = load("res://main.tscn").instantiate()
 	main.saves_folder = SAVES.path_join("saves")
 	main.settings_path = SAVES.path_join("settings.json")

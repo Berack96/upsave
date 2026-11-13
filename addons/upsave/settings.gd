@@ -30,7 +30,12 @@ static func save(path: String, settings: Object) -> Error:
 	if file == null:
 		return FileAccess.get_open_error()
 	file.store_string(JSON.stringify(json, "\t"))
+	var error := file.get_error()
 	file.close()
+	# A file not written in full must not replace the good one.
+	if error != OK:
+		DirAccess.remove_absolute(temporary)
+		return error
 	return DirAccess.rename_absolute(temporary, path)
 
 
@@ -96,7 +101,7 @@ static func _encode(value: Variant) -> Variant:
 static func _fit(value: Variant, type: int) -> Variant:
 	if type == TYPE_NIL or typeof(value) == type:
 		return value
-	if type == TYPE_INT and value is float and value == floorf(value):
+	if type == TYPE_INT and value is float and is_finite(value) and value == floorf(value):
 		return int(value)
 	if type == TYPE_FLOAT and value is int:
 		return float(value)

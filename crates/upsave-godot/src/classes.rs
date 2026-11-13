@@ -11,7 +11,7 @@ use godot::classes::{Object, ProjectSettings};
 use godot::prelude::*;
 use upsave_core::{
     Compression, Error, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations, Schema, Value,
-    backup_path, encode_dynamic, load_dynamic, write_with_backups,
+    backup_path, decode_dynamic, encode_dynamic, load_dynamic, write_with_backups,
 };
 
 use crate::convert::{to_objects, to_value, to_variant};
@@ -189,10 +189,11 @@ impl Upsave {
     /// `options`: `allow_destructive` and `rewrite`, both `false` if missing.
     #[func]
     fn load(&self, path: GString, options: VarDictionary) -> Gd<UpsaveResult> {
-        self.load_path(&path, &options)
+        self.load_path(&path, &options, true)
     }
 
-    fn load_path(&self, path: &GString, options: &VarDictionary) -> Gd<UpsaveResult> {
+    /// Without `write`, nothing is written: no backup of the version, no rewrite.
+    fn load_path(&self, path: &GString, options: &VarDictionary, write: bool) -> Gd<UpsaveResult> {
         let flag = |key: &str| options.get(key).is_some_and(|v| v.booleanize());
         let loaded = (|| {
             let chain = self.chain()?;
@@ -208,7 +209,10 @@ impl Upsave {
                     })?,
                 },
             };
-            let loaded = load_dynamic(globalize(path), &chain, &options)?;
+            let loaded = match write {
+                true => load_dynamic(globalize(path), &chain, &options)?,
+                false => decode_dynamic(&std::fs::read(globalize(path))?, &chain, &options)?,
+            };
             let schema = chain
                 .schema(chain.latest())
                 .expect("a chain has its latest version");
@@ -233,10 +237,11 @@ impl Upsave {
     }
 
     /// `load`, but when the file is missing or corrupted, the most recent of its `backups` that
-    /// loads. A file that only needs a flag or a newer game is not replaced by a backup.
+    /// loads, without `rewrite`. A file that only needs a flag or a newer game is not replaced
+    /// by a backup.
     #[func]
     fn load_or_recover(&self, path: GString, options: VarDictionary) -> Gd<UpsaveResult> {
-        let result = self.load_path(&path, &options);
+        let result = self.load_path(&path, &options, true);
         let error = result.bind().error;
         let damaged = [
             Self::ERR_IO,
@@ -245,10 +250,11 @@ impl Upsave {
             Self::ERR_DIGEST_MISMATCH,
         ];
         if damaged.contains(&error) {
+            // A backup is only read: it stays as it was, for the next recovery.
             for n in 1..=u32::try_from(self.backups).unwrap_or(0) {
                 let backup = backup_path(path.to_string(), n);
                 let mut recovered =
-                    self.load_path(&backup.to_string_lossy().as_ref().into(), &options);
+                    self.load_path(&backup.to_string_lossy().as_ref().into(), &options, false);
                 if recovered.bind().error == Self::OK {
                     recovered.bind_mut().backup = n as i64;
                     return recovered;

@@ -54,9 +54,10 @@ func play() -> void:
 
 ## Saves in a new slot and returns its name.
 func save_new_slot() -> String:
-	var slot := "slot_%d" % (slots.list().size() + 1)
-	while FileAccess.file_exists(slots.path(slot)):
-		slot += "_"
+	var number := 1
+	while FileAccess.file_exists(slots.path("slot_%d" % number)):
+		number += 1
+	var slot := "slot_%d" % number
 	var result := slots.save(slot, data, {"slot_name": "%s, level %d" % [data.name, data.level]})
 	_show(result, "Saved in %s" % slot)
 	refresh()
