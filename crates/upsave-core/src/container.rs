@@ -73,8 +73,7 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>> {
 }
 
 /// Reads header and metadata only, without reading the payload.
-pub fn read_meta(reader: impl Read) -> Result<(Header, Meta)> {
-    let mut reader = reader;
+pub fn read_meta(mut reader: impl Read) -> Result<(Header, Meta)> {
     let mut head = Vec::with_capacity(HEADER_LEN);
     (&mut reader)
         .take(HEADER_LEN as u64)

@@ -58,13 +58,13 @@ deserializer.
 The slot list reads only the header and the metadata (`read_meta`): it checks `header_crc` but not
 the digest, which needs the payload.
 
-Replacing the metadata (`replace_meta`, `save_meta` on a file) writes the same payload bytes behind the new header and
-metadata, with the digest computed again.
+Replacing the metadata (`replace_meta`, `save_meta` on a file) writes the same payload bytes behind
+the new header and metadata, with the digest computed again.
 
 ## Files on disk
 
 - Writes are atomic: the bytes go to `<name>.tmp` in the same folder, which is synced and renamed
-  onto the file.
+  onto the file. Two writes to the same file must not run at the same time: they share `<name>.tmp`.
 - With backups enabled, before each write the previous file is copied to `<name>.bak1`, and the
   older ones move to `<name>.bak2` … `<name>.bakN`; the oldest is dropped. A previous file that
   fails the checks is not kept as a backup.
