@@ -95,7 +95,8 @@ The payload of a schema is the `postcard` encoding of the Rust types it describe
 than one byte as varints (signed ones zigzag first), `f32`/`f64` little-endian, strings, lists and
 maps prefixed by their length, maps sorted by key, options as `0` or `1` followed by the value,
 enums as the varint index of the variant followed by its fields, structs as their fields in order.
-Data nested more than 128 levels deep is rejected.
+Lists, maps and named types nested more than 128 deep are rejected, when reading and when
+writing.
 
 ## Migrations
 

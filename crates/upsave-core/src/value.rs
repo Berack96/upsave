@@ -32,7 +32,7 @@ pub enum Value {
 /// Encodes `value` as the root type of `schema`, checking that it matches.
 pub fn encode_value(schema: &Schema, value: &Value) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    encode(schema, &schema.root, value, &mut out).map_err(|f| Error::Encode(f.message()))?;
+    encode(schema, &schema.root, value, 0, &mut out).map_err(|f| Error::Encode(f.message()))?;
     Ok(out)
 }
 
@@ -48,8 +48,20 @@ pub fn decode_value(schema: &Schema, bytes: &[u8]) -> Result<Value> {
     Ok(value)
 }
 
-/// Nesting deeper than this is rejected: crafted data could overflow the stack.
+/// Lists, maps and named types nested deeper than this are rejected, when reading and when
+/// writing: crafted data could overflow the stack.
 const MAX_DEPTH: usize = 128;
+
+/// The depth inside `ty`, for a value at `depth`.
+fn nest(ty: &Type, depth: usize) -> Step<usize> {
+    if !matches!(ty, Type::List(_) | Type::Map(..) | Type::Ref(_)) {
+        return Ok(depth);
+    }
+    if depth == MAX_DEPTH {
+        return Err(Fail::new("nested too deep"));
+    }
+    Ok(depth + 1)
+}
 
 /// An error with the path to the value, filled while unwinding.
 struct Fail {
@@ -96,7 +108,8 @@ fn mismatch(ty: &Type, value: &Value) -> Fail {
     Fail::new(format!("expected {ty:?}, got {kind}"))
 }
 
-fn encode(schema: &Schema, ty: &Type, value: &Value, out: &mut Vec<u8>) -> Step {
+fn encode(schema: &Schema, ty: &Type, value: &Value, depth: usize, out: &mut Vec<u8>) -> Step {
+    let depth = nest(ty, depth)?;
     let unsigned = |max: u64| match *value {
         Value::Int(i) if i >= 0 && i as u64 <= max => Ok(i as u64),
         Value::UInt(u) if u <= max => Ok(u),
@@ -132,19 +145,20 @@ fn encode(schema: &Schema, ty: &Type, value: &Value, out: &mut Vec<u8>) -> Step 
         (Type::Option(_), Value::Null) => out.push(0),
         (Type::Option(inner), _) => {
             out.push(1);
-            encode(schema, inner, value, out)?;
+            encode(schema, inner, value, depth, out)?;
         }
         (Type::List(inner), Value::List(items)) => {
             varint(items.len() as u64, out);
             for (i, item) in items.iter().enumerate() {
-                encode(schema, inner, item, out).map_err(|f| f.at(i.to_string()))?;
+                encode(schema, inner, item, depth, out).map_err(|f| f.at(i.to_string()))?;
             }
         }
         (Type::Map(key_ty, value_ty), Value::Map(entries)) => {
             // Keys checked before sorting, so that `key_order` only compares keys of one kind.
             let mut scratch = Vec::new();
             for (i, (k, _)) in entries.iter().enumerate() {
-                encode(schema, key_ty, k, &mut scratch).map_err(|f| f.at(format!("key {i}")))?;
+                encode(schema, key_ty, k, depth, &mut scratch)
+                    .map_err(|f| f.at(format!("key {i}")))?;
             }
             let mut sorted: Vec<_> = entries.iter().collect();
             sorted.sort_by(|a, b| key_order(&a.0, &b.0));
@@ -156,20 +170,20 @@ fn encode(schema: &Schema, ty: &Type, value: &Value, out: &mut Vec<u8>) -> Step 
             }
             varint(sorted.len() as u64, out);
             for (i, (k, v)) in sorted.into_iter().enumerate() {
-                encode(schema, key_ty, k, out).map_err(|f| f.at(format!("key {i}")))?;
-                encode(schema, value_ty, v, out).map_err(|f| f.at(i.to_string()))?;
+                encode(schema, key_ty, k, depth, out).map_err(|f| f.at(format!("key {i}")))?;
+                encode(schema, value_ty, v, depth, out).map_err(|f| f.at(i.to_string()))?;
             }
         }
         (Type::Ref(name), _) => match (named(schema, name)?, value) {
             (TypeDef::Struct(fields), Value::Struct(values)) => {
-                encode_fields(schema, fields, values, out)?
+                encode_fields(schema, fields, values, depth, out)?
             }
             (TypeDef::Enum(variants), Value::Enum { variant, fields }) => {
                 let Some(index) = variants.iter().position(|v| &v.name == variant) else {
                     return Err(Fail::new(format!("{name} has no variant {variant}")));
                 };
                 varint(index as u64, out);
-                encode_fields(schema, &variants[index].fields, fields, out)
+                encode_fields(schema, &variants[index].fields, fields, depth, out)
                     .map_err(|f| f.at(variant.clone()))?;
             }
             _ => return Err(mismatch(ty, value)),
@@ -183,6 +197,7 @@ fn encode_fields(
     schema: &Schema,
     fields: &[Field],
     values: &BTreeMap<String, Value>,
+    depth: usize,
     out: &mut Vec<u8>,
 ) -> Step {
     if let Some(extra) = values
@@ -195,7 +210,7 @@ fn encode_fields(
         let Some(value) = values.get(&field.name) else {
             return Err(Fail::new(format!("missing field {}", field.name)));
         };
-        encode(schema, &field.ty, value, out).map_err(|f| f.at(field.name.clone()))?;
+        encode(schema, &field.ty, value, depth, out).map_err(|f| f.at(field.name.clone()))?;
     }
     Ok(())
 }
@@ -294,10 +309,7 @@ impl Reader<'_> {
     }
 
     fn value(&mut self, schema: &Schema, ty: &Type, depth: usize) -> Step<Value> {
-        if depth > MAX_DEPTH {
-            return Err(Fail::new("nested too deep"));
-        }
-        let depth = depth + 1;
+        let depth = nest(ty, depth)?;
         Ok(match ty {
             Type::Bool => match self.byte()? {
                 0 => Value::Bool(false),

@@ -243,14 +243,14 @@ fn compress(compression: Compression, payload: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn decompress(compression: Compression, payload: &[u8], limit: usize) -> Result<Vec<u8>> {
-    let decode = |e: std::io::Error| Error::Decode(e.to_string());
     match compression {
         Compression::None if payload.len() > limit => Err(Error::PayloadTooLarge { limit }),
         Compression::None => Ok(payload.to_vec()),
         Compression::Fast => read_limited(FrameDecoder::new(payload), limit),
         #[cfg(feature = "zstd")]
         Compression::Small => {
-            read_limited(zstd::Decoder::with_buffer(payload).map_err(decode)?, limit)
+            let decoder = zstd::Decoder::with_buffer(payload);
+            read_limited(decoder.map_err(|e| Error::Decode(e.to_string()))?, limit)
         }
     }
 }
