@@ -70,7 +70,8 @@ the new header and metadata, with the digest computed again.
   older ones move to `<name>.bak2` … `<name>.bakN`; the oldest is dropped. A previous file that
   fails the checks is not kept as a backup.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
-  in order and returns the first one that loads.
+  in order and returns the first one that loads. A file over the size limit is not replaced by a
+  backup: it gives `PayloadTooLarge`.
 
 ## Golden files
 

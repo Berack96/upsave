@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 use crate::container::split;
-use crate::{Limits, Loaded, Meta, Result, decode_with, replace_meta};
+use crate::{Error, Limits, Loaded, Meta, Result, decode_with, replace_meta};
 
 /// Which file `load_or_recover` loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +59,7 @@ pub fn load_or_recover<T: DeserializeOwned>(
 }
 
 /// `load_or_recover` with the given limits instead of the default ones.
+/// A file over the limits gives `PayloadTooLarge` without trying the backups.
 pub fn load_or_recover_with<T: DeserializeOwned>(
     path: impl AsRef<Path>,
     backups: u32,
@@ -67,6 +68,8 @@ pub fn load_or_recover_with<T: DeserializeOwned>(
     let path = path.as_ref();
     let error = match load(path, limits) {
         Ok(loaded) => return Ok((loaded, Source::Main)),
+        // Not corruption: a backup would silently roll the player back.
+        Err(error @ Error::PayloadTooLarge { .. }) => return Err(error),
         Err(error) => error,
     };
     for n in 1..=backups {

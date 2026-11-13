@@ -111,3 +111,21 @@ fn load_or_recover_with_applies_the_limit() {
     let (loaded, source) = load_or_recover_with::<Vec<u8>>(&path, 0, &enough).unwrap();
     assert_eq!((loaded.value, source), (value(), Source::Main));
 }
+
+#[test]
+fn a_file_over_the_limit_is_not_replaced_by_an_older_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot1.sav");
+    let small = encode(&vec![1u8; 10], &Meta::default(), &Header::default()).unwrap();
+    upsave_core::write_with_backups(&path, &small, 1).unwrap();
+    upsave_core::write_with_backups(&path, &file(Compression::Fast), 1).unwrap();
+
+    let limits = Limits {
+        max_payload: payload_len() - 1,
+    };
+    let result = load_or_recover_with::<Vec<u8>>(&path, 1, &limits);
+    assert!(
+        matches!(result, Err(Error::PayloadTooLarge { .. })),
+        "{result:?}"
+    );
+}
