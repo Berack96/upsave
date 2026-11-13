@@ -11,6 +11,17 @@ unmaintained = "workspace"
 [licenses]
 # Permissive licenses only, compatible with distributing upsave under MIT.
 allow = ["MIT", "Apache-2.0", "Unicode-3.0", "BSD-2-Clause", "BSD-3-Clause", "BSL-1.0"]
+# godot-rust (gdext): copyleft per file, so only changes to its own files would have to be published.
+exceptions = [
+    { allow = ["MPL-2.0"], crate = "godot" },
+    { allow = ["MPL-2.0"], crate = "godot-bindings" },
+    { allow = ["MPL-2.0"], crate = "godot-cell" },
+    { allow = ["MPL-2.0"], crate = "godot-codegen" },
+    { allow = ["MPL-2.0"], crate = "godot-core" },
+    { allow = ["MPL-2.0"], crate = "godot-ffi" },
+    { allow = ["MPL-2.0"], crate = "godot-macros" },
+    { allow = ["MPL-2.0"], crate = "gdextension-api" },
+]
 
 [bans]
 multiple-versions = "warn"

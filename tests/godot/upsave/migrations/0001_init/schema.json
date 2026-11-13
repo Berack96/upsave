@@ -1,0 +1,5 @@
+{"root":{"ref":"PlayerData"},"types":{"PlayerData":{"struct":[
+  {"name":"name","type":"string"},
+  {"name":"hp","type":"i64"},
+  {"name":"legacy_score","type":"i64"}
+]}}}

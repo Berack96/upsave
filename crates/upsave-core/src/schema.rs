@@ -30,6 +30,18 @@ pub enum Type {
     F32,
     F64,
     String,
+    /// Godot value types, as fixed lists of `f32` components.
+    Vector2,
+    Vector3,
+    Vector4,
+    /// `r`, `g`, `b`, `a`.
+    Color,
+    /// `position.x`, `position.y`, `size.x`, `size.y`.
+    Rect2,
+    /// `x`, `y`, `z`, `w`.
+    Quaternion,
+    /// Encoded as a `string`.
+    StringName,
     Option(Box<Type>),
     List(Box<Type>),
     /// Sorted by key; keys are `bool`, integers or `string`.

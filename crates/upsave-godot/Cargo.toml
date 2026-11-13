@@ -10,3 +10,7 @@ publish = false
 
 [lib]
 crate-type = ["cdylib"]
+
+[dependencies]
+godot = { version = "0.5", features = ["api-4-4"] }
+upsave-core = { version = "0.0.0", path = "../upsave-core", features = ["zstd"] }

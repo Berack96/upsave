@@ -1,0 +1,14 @@
+{"root":{"ref":"PlayerData"},"types":{
+  "PlayerData":{"struct":[
+    {"name":"name","type":"string"},
+    {"name":"hp","type":"i64"},
+    {"name":"inventory","type":{"list":"i64"}},
+    {"name":"position","type":"vector2"},
+    {"name":"pet","type":{"option":{"ref":"PetData"}}},
+    {"name":"stats","type":{"map":["string","f64"]}}
+  ]},
+  "PetData":{"struct":[
+    {"name":"species","type":"string"},
+    {"name":"lives","type":"i64"}
+  ]}
+}}

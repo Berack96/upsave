@@ -18,7 +18,9 @@ pub enum Value {
     UInt(u64),
     /// `f32` and `f64`.
     Float(f64),
+    /// `string` and `string_name`.
     String(String),
+    /// `list`, and the Godot value types as their `Float` components.
     List(Vec<Value>),
     /// Encoded sorted by key, whatever the order here.
     Map(Vec<(Value, Value)>),
@@ -136,12 +138,7 @@ fn encode(schema: &Schema, ty: &Type, value: &Value, depth: usize, out: &mut Vec
         Value::UInt(u) if u <= max as u64 => Ok(u as i64),
         _ => Err(mismatch(ty, value)),
     };
-    let float = || match *value {
-        Value::Float(f) => Ok(f),
-        Value::Int(i) => Ok(i as f64),
-        Value::UInt(u) => Ok(u as f64),
-        _ => Err(mismatch(ty, value)),
-    };
+    let float = || float_of(value).ok_or_else(|| mismatch(ty, value));
     match (ty, value) {
         (Type::Bool, Value::Bool(b)) => out.push(*b as u8),
         (Type::U8, _) => out.push(unsigned(u8::MAX as u64)? as u8),
@@ -154,9 +151,16 @@ fn encode(schema: &Schema, ty: &Type, value: &Value, depth: usize, out: &mut Vec
         (Type::I64, _) => varint(zigzag(signed(i64::MIN, i64::MAX)?), out),
         (Type::F32, _) => out.extend_from_slice(&(float()? as f32).to_le_bytes()),
         (Type::F64, _) => out.extend_from_slice(&float()?.to_le_bytes()),
-        (Type::String, Value::String(s)) => {
+        (Type::String | Type::StringName, Value::String(s)) => {
             varint(s.len() as u64, out);
             out.extend_from_slice(s.as_bytes());
+        }
+        (_, Value::List(items)) if components(ty) == Some(items.len()) => {
+            for (i, item) in items.iter().enumerate() {
+                let f =
+                    float_of(item).ok_or_else(|| mismatch(&Type::F32, item).at(i.to_string()))?;
+                out.extend_from_slice(&(f as f32).to_le_bytes());
+            }
         }
         (Type::Option(_), Value::Null) => out.push(0),
         (Type::Option(inner), _) => {
@@ -207,6 +211,25 @@ fn encode(schema: &Schema, ty: &Type, value: &Value, depth: usize, out: &mut Vec
         _ => return Err(mismatch(ty, value)),
     }
     Ok(())
+}
+
+fn float_of(value: &Value) -> Option<f64> {
+    match *value {
+        Value::Float(f) => Some(f),
+        Value::Int(i) => Some(i as f64),
+        Value::UInt(u) => Some(u as f64),
+        _ => None,
+    }
+}
+
+/// Number of `f32` components of a Godot value type.
+fn components(ty: &Type) -> Option<usize> {
+    match ty {
+        Type::Vector2 => Some(2),
+        Type::Vector3 => Some(3),
+        Type::Vector4 | Type::Color | Type::Rect2 | Type::Quaternion => Some(4),
+        _ => None,
+    }
 }
 
 fn encode_fields(
@@ -356,12 +379,27 @@ impl Reader<'_> {
             Type::I64 => self.signed(i64::MIN, i64::MAX)?,
             Type::F32 => Value::Float(f32::from_le_bytes(self.take(4)?.try_into().unwrap()) as f64),
             Type::F64 => Value::Float(f64::from_le_bytes(self.take(8)?.try_into().unwrap())),
-            Type::String => {
+            Type::String | Type::StringName => {
                 let len = self.len()?;
                 self.spend(len)?;
                 let bytes = self.take(len)?;
                 let s = std::str::from_utf8(bytes).map_err(|_| Fail::new("invalid UTF-8"))?;
                 Value::String(s.to_owned())
+            }
+            Type::Vector2
+            | Type::Vector3
+            | Type::Vector4
+            | Type::Color
+            | Type::Rect2
+            | Type::Quaternion => {
+                let n = components(ty).expect("a Godot value type");
+                let mut items = Vec::with_capacity(n);
+                for _ in 0..n {
+                    self.spend(size_of::<Value>())?;
+                    let f = f32::from_le_bytes(self.take(4)?.try_into().unwrap());
+                    items.push(Value::Float(f as f64));
+                }
+                Value::List(items)
             }
             Type::Option(inner) => match self.byte()? {
                 0 => {
