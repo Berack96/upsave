@@ -1,12 +1,12 @@
 //! Container files on disk: atomic writes, backups and recovery.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-use crate::{Loaded, Meta, Result};
+use crate::{Loaded, Meta, Result, decode, replace_meta};
 
 /// Which file `load_or_recover` loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,14 +23,24 @@ pub fn write_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> Result<()> {
 
 /// Path of the n-th backup of `path`: `<name>.bak<n>`.
 pub fn backup_path(path: impl AsRef<Path>, n: u32) -> PathBuf {
-    let _ = (path, n);
-    todo!()
+    let mut name = path.as_ref().as_os_str().to_owned();
+    name.push(format!(".bak{n}"));
+    PathBuf::from(name)
 }
 
 /// Rotates up to `backups` backups of `path`, then writes `bytes` atomically.
 pub fn write_with_backups(path: impl AsRef<Path>, bytes: &[u8], backups: u32) -> Result<()> {
-    let _ = (path, bytes, backups);
-    todo!()
+    let path = path.as_ref();
+    if backups > 0 && path.try_exists()? {
+        for n in (1..backups).rev() {
+            match fs::rename(backup_path(path, n), backup_path(path, n + 1)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                result => result?,
+            }
+        }
+        fs::copy(path, backup_path(path, 1))?;
+    }
+    write_atomic(path, bytes)
 }
 
 /// Loads `path`, or the most recent of its `backups` backups that loads if `path` does not.
@@ -39,20 +49,59 @@ pub fn load_or_recover<T: DeserializeOwned>(
     path: impl AsRef<Path>,
     backups: u32,
 ) -> Result<(Loaded<T>, Source)> {
-    let _ = (path, backups);
-    todo!()
+    let path = path.as_ref();
+    let error = match load(path) {
+        Ok(loaded) => return Ok((loaded, Source::Main)),
+        Err(error) => error,
+    };
+    for n in 1..=backups {
+        if let Ok(loaded) = load(&backup_path(path, n)) {
+            return Ok((loaded, Source::Backup(n)));
+        }
+    }
+    Err(error)
 }
 
 /// Replaces the metadata of the file at `path`, leaving the payload bytes as they are.
 pub fn save_meta(path: impl AsRef<Path>, meta: &Meta) -> Result<()> {
-    let _ = (path, meta);
-    todo!()
+    let path = path.as_ref();
+    let bytes = replace_meta(&fs::read(path)?, meta)?;
+    write_atomic(path, &bytes)
+}
+
+fn load<T: DeserializeOwned>(path: &Path) -> Result<Loaded<T>> {
+    decode(&fs::read(path)?)
 }
 
 /// `write_atomic` with the content written by `write`, so tests can interrupt it.
 fn write_atomic_with(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
-    let _ = (path, write);
-    todo!()
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let result = (|| {
+        let mut file = File::create(&tmp)?;
+        write(&mut file)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        sync_parent(path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(result?)
+}
+
+/// Makes the rename durable: on Unix it is recorded in the folder, which is synced too.
+fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+        File::open(parent.unwrap_or(Path::new(".")))?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
 }
 
 #[cfg(test)]
