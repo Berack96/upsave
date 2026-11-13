@@ -14,25 +14,51 @@ func _init(slots_folder: String, with: Upsave) -> void:
 
 ## Path of the file of `slot`.
 func path(slot: String) -> String:
-	return ""
+	return folder.path_join("%s.%s" % [slot, extension])
 
 
 ## The slots of the folder, most recently saved first, then the damaged ones. Each is
 ## `{"slot", "path", "error", "message", "version", "meta"}`: only the metadata is read.
 func list() -> Array[Dictionary]:
-	return []
+	var slots: Array[Dictionary] = []
+	var suffix := "." + extension
+	for file in DirAccess.get_files_at(folder):
+		if not file.ends_with(suffix):
+			continue
+		var slot := file.trim_suffix(suffix)
+		var result := upsave.read_meta(path(slot))
+		slots.append({
+			"slot": slot,
+			"path": path(slot),
+			"error": result.error,
+			"message": result.message,
+			"version": result.version,
+			"meta": result.meta,
+		})
+	slots.sort_custom(_newer_first)
+	return slots
 
 
 ## Saves `data` in `slot`, creating the folder if needed.
 func save(slot: String, data: SaveData, meta: Dictionary = {}) -> UpsaveResult:
-	return null
+	DirAccess.make_dir_recursive_absolute(folder)
+	return upsave.save(path(slot), data, meta)
 
 
 ## Loads `slot`, from its most recent valid backup if the file is damaged.
 func load(slot: String, options: Dictionary = {}) -> UpsaveResult:
-	return null
+	return upsave.load_or_recover(path(slot), options)
 
 
 ## Deletes the file of `slot` and its backups.
 func delete(slot: String) -> void:
-	pass
+	var file_name := path(slot).get_file()
+	for file in DirAccess.get_files_at(folder):
+		if file == file_name or file.begins_with(file_name + "."):
+			DirAccess.remove_absolute(folder.path_join(file))
+
+
+func _newer_first(a: Dictionary, b: Dictionary) -> bool:
+	if (a["error"] == Upsave.OK) != (b["error"] == Upsave.OK):
+		return a["error"] == Upsave.OK
+	return int(a["meta"].get("saved_at", 0)) > int(b["meta"].get("saved_at", 0))
