@@ -1,5 +1,9 @@
 # cargo-deny configuration, used by the security check of CI.
 
+[graph]
+# The addon and the NuGet package are built with every feature.
+all-features = true
+
 [advisories]
 # Unmaintained crates are reported only among the direct dependencies.
 unmaintained = "workspace"
