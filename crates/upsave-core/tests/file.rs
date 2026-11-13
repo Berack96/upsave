@@ -230,3 +230,14 @@ fn save_meta_on_a_missing_file_fails() {
     let result = save_meta(slot(&dir), &Meta::default());
     assert!(matches!(result, Err(Error::Io(_))), "{result:?}");
 }
+
+#[test]
+fn a_corrupted_file_does_not_push_out_the_good_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = three_saves(&dir);
+    corrupt(&path);
+    write_with_backups(&path, &save_file(4), 2).unwrap();
+    assert_eq!(value_at(&path), 4);
+    assert_eq!(value_at(&backup_path(&path, 1)), 2);
+    assert_eq!(value_at(&backup_path(&path, 2)), 1);
+}

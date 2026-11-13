@@ -146,7 +146,7 @@ fn assemble(header: &Header, meta: &Meta, payload: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Verifies the whole container and splits it into header, metadata and payload.
-fn split(bytes: &[u8]) -> Result<(Header, &[u8], &[u8])> {
+pub(crate) fn split(bytes: &[u8]) -> Result<(Header, &[u8], &[u8])> {
     let (header, meta_len) = parse_header(bytes)?;
     let body = &bytes[HEADER_LEN..];
     if body.len() < meta_len {

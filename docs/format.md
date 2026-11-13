@@ -50,7 +50,7 @@ deserializer.
 |---|---|
 | The file starts with `magic` | `WrongMagic` |
 | The file has the 58 bytes of the header and `header_crc` matches | `HeaderCorrupted` |
-| `container_version`, `format`, compression and the other bits of `flags` are known | `UnsupportedContainer` |
+| `container_version`, `format`, compression and the other bits of `flags` are known (zstd needs the `zstd` cargo feature) | `UnsupportedContainer` |
 | The payload is not encrypted (this version has no keys) | `DecryptFailed` |
 | `meta_len` fits in the file and `digest` matches | `DigestMismatch` |
 | Metadata and payload decode as the expected types | `Decode` |
@@ -66,7 +66,8 @@ metadata, with the digest computed again.
 - Writes are atomic: the bytes go to `<name>.tmp` in the same folder, which is synced and renamed
   onto the file.
 - With backups enabled, before each write the previous file is copied to `<name>.bak1`, and the
-  older ones move to `<name>.bak2` … `<name>.bakN`; the oldest is dropped.
+  older ones move to `<name>.bak2` … `<name>.bakN`; the oldest is dropped. A previous file that
+  fails the checks is not kept as a backup.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
   in order and returns the first one that loads.
 
