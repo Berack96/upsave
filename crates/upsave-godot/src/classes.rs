@@ -11,7 +11,7 @@ use godot::classes::{Object, ProjectSettings};
 use godot::prelude::*;
 use upsave_core::{
     Compression, Error, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations, Schema, Value,
-    encode_dynamic, load_dynamic, write_with_backups,
+    backup_path, encode_dynamic, load_dynamic, write_with_backups,
 };
 
 use crate::convert::{to_objects, to_value, to_variant};
@@ -189,6 +189,10 @@ impl Upsave {
     /// `options`: `allow_destructive` and `rewrite`, both `false` if missing.
     #[func]
     fn load(&self, path: GString, options: VarDictionary) -> Gd<UpsaveResult> {
+        self.load_path(&path, &options)
+    }
+
+    fn load_path(&self, path: &GString, options: &VarDictionary) -> Gd<UpsaveResult> {
         let flag = |key: &str| options.get(key).is_some_and(|v| v.booleanize());
         let loaded = (|| {
             let chain = self.chain()?;
@@ -204,7 +208,7 @@ impl Upsave {
                     })?,
                 },
             };
-            let loaded = load_dynamic(globalize(&path), &chain, &options)?;
+            let loaded = load_dynamic(globalize(path), &chain, &options)?;
             let schema = chain
                 .schema(chain.latest())
                 .expect("a chain has its latest version");
@@ -232,8 +236,26 @@ impl Upsave {
     /// loads. A file that only needs a flag or a newer game is not replaced by a backup.
     #[func]
     fn load_or_recover(&self, path: GString, options: VarDictionary) -> Gd<UpsaveResult> {
-        let _ = (path, options);
-        todo!()
+        let result = self.load_path(&path, &options);
+        let error = result.bind().error;
+        let damaged = [
+            Self::ERR_IO,
+            Self::ERR_WRONG_MAGIC,
+            Self::ERR_HEADER_CORRUPTED,
+            Self::ERR_DIGEST_MISMATCH,
+        ];
+        if damaged.contains(&error) {
+            for n in 1..=u32::try_from(self.backups).unwrap_or(0) {
+                let backup = backup_path(path.to_string(), n);
+                let mut recovered =
+                    self.load_path(&backup.to_string_lossy().as_ref().into(), &options);
+                if recovered.bind().error == Self::OK {
+                    recovered.bind_mut().backup = n as i64;
+                    return recovered;
+                }
+            }
+        }
+        result
     }
 
     /// Reads only the metadata and the version of a file, without migrating it.
