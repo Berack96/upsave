@@ -1,0 +1,257 @@
+extends TestCase
+
+const NAMES := ["0001_init", "0002_add_inventory", "0003_drop_legacy"]
+
+
+## The chain of the test migrations up to `latest`, built as `index.tres` would be.
+func chain(latest: int) -> SaveMigrations:
+	var list: Array[SaveMigration] = []
+	for i in latest:
+		var folder: String = "res://upsave/migrations/" + NAMES[i]
+		var migration: SaveMigration
+		if i == 0:
+			migration = SaveMigration.new()
+		else:
+			migration = load(folder + "/migration.gd").new()
+		migration.version = i + 1
+		migration.name = NAMES[i].substr(5)
+		migration.schema = FileAccess.get_file_as_string(folder + "/schema.json")
+		migration.destructive = i == 2
+		list.append(migration)
+	var migrations := SaveMigrations.new()
+	migrations.migrations = list
+	return migrations
+
+
+func kit(latest: int = 3) -> Upsave:
+	var upsave := Upsave.new()
+	upsave.migrations = chain(latest)
+	return upsave
+
+
+func player() -> PlayerData:
+	var data := PlayerData.new()
+	data.name = "Ada"
+	data.hp = 42
+	data.inventory = [3, 1, 4]
+	data.position = Vector2(1.5, -2)
+	data.pet = PetData.new()
+	data.pet.species = "cat"
+	data.pet.lives = 7
+	data.stats = {"speed": 1.25, "luck": 0.5}
+	return data
+
+
+func path(name: String = "slot1.sav") -> String:
+	return dir.path_join(name)
+
+
+## A file of version 1, written with the class of that version.
+func save_v1() -> void:
+	var old := OldPlayer.new()
+	old.name = "Ada"
+	old.hp = 30
+	old.legacy_score = 999
+	var result := kit(1).save(path(), old, {"slot_name": "Old"})
+	check_eq(result.error, Upsave.OK, "saving version 1: %s" % result.message)
+
+
+func test_save_and_load_the_latest_version() -> void:
+	var upsave := kit()
+	var result := upsave.save(path(), player(), {"slot_name": "Game 1"})
+	check_eq(result.error, Upsave.OK, "save: %s" % result.message)
+
+	result = upsave.load(path(), {})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	var data := result.data as PlayerData
+	check(data != null, "the data is a PlayerData")
+	if data == null:
+		done()
+		return
+	check_eq(data.name, "Ada", "name")
+	check_eq(data.hp, 42, "hp")
+	check_eq(data.inventory, [3, 1, 4] as Array[int], "inventory")
+	check_eq(data.inventory.get_typed_builtin(), TYPE_INT, "inventory stays typed")
+	check_eq(data.position, Vector2(1.5, -2), "position")
+	check(data.pet is PetData, "pet is a PetData")
+	if data.pet is PetData:
+		check_eq(data.pet.species, "cat", "pet.species")
+		check_eq(data.pet.lives, 7, "pet.lives")
+	check_eq(data.stats, {"speed": 1.25, "luck": 0.5}, "stats")
+	check_eq(result.version, 3, "version")
+	check_eq(result.meta.get("slot_name"), "Game 1", "slot_name")
+	done()
+
+
+func test_an_empty_optional_field_loads_as_null() -> void:
+	var data := player()
+	data.pet = null
+	kit().save(path(), data, {})
+	var result := kit().load(path(), {})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	if result.data != null:
+		check_eq(result.data.pet, null, "pet")
+	done()
+
+
+func test_an_old_file_is_migrated_with_gdscript() -> void:
+	save_v1()
+	var result := kit().load(path(), {"allow_destructive": true})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	var data := result.data as PlayerData
+	if data != null:
+		check_eq(data.name, "Ada", "name")
+		check_eq(data.hp, 30, "hp")
+		check_eq(data.inventory, [] as Array[int], "inventory")
+		check_eq(data.position, Vector2.ZERO, "position")
+	check_eq(result.version, 1, "version of the file as read")
+	check(FileAccess.file_exists(path() + ".v1.bak"), "backup of version 1")
+	done()
+
+
+func test_a_destructive_migration_needs_the_flag() -> void:
+	save_v1()
+	var before := FileAccess.get_file_as_bytes(path())
+	var result := kit().load(path(), {})
+	check_eq(result.error, Upsave.ERR_DESTRUCTIVE_MIGRATION_BLOCKED, "error")
+	check_eq(result.destructive, [{"version": 3, "name": "drop_legacy"}], "blocked migrations")
+	check(result.message != "", "a message")
+	check(result.data == null, "no data")
+	check_eq(FileAccess.get_file_as_bytes(path()), before, "file untouched")
+	check(not FileAccess.file_exists(path() + ".v1.bak"), "no backup")
+	done()
+
+
+func test_rewrite_saves_the_migrated_file() -> void:
+	save_v1()
+	var result := kit().load(path(), {"allow_destructive": true, "rewrite": true})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	check_eq(kit().read_meta(path()).version, 3, "version after the rewrite")
+	check_eq(kit().load(path(), {}).error, Upsave.OK, "loads without the flag")
+	done()
+
+
+func test_read_meta_reads_only_the_metadata() -> void:
+	var meta := {
+		"slot_name": "Game 1",
+		"play_time_secs": 3725,
+		"fields": {"level": "Forest"},
+		"screenshot": PackedByteArray([1, 2, 3]),
+	}
+	kit().save(path(), player(), meta)
+	# No migrations: the metadata does not need them.
+	var result := Upsave.new().read_meta(path())
+	check_eq(result.error, Upsave.OK, "read_meta: %s" % result.message)
+	check_eq(result.meta.get("slot_name"), "Game 1", "slot_name")
+	check_eq(result.meta.get("play_time_secs"), 3725, "play_time_secs")
+	check_eq(result.meta.get("fields"), {"level": "Forest"}, "fields")
+	check_eq(result.meta.get("screenshot"), PackedByteArray([1, 2, 3]), "screenshot")
+	var now := int(Time.get_unix_time_from_system())
+	check(abs(int(result.meta.get("saved_at", 0)) - now) < 60, "saved_at set to now")
+	check_eq(result.version, 3, "version")
+	check(result.data == null, "no data")
+	done()
+
+
+func test_saved_at_can_be_given() -> void:
+	kit().save(path(), player(), {"saved_at": 1000})
+	check_eq(kit().read_meta(path()).meta.get("saved_at"), 1000, "saved_at")
+	done()
+
+
+func test_a_corrupted_file_is_rejected() -> void:
+	kit().save(path(), player(), {})
+	var bytes := FileAccess.get_file_as_bytes(path())
+	bytes[bytes.size() - 1] ^= 1
+	var file := FileAccess.open(path(), FileAccess.WRITE)
+	file.store_buffer(bytes)
+	file.close()
+	check_eq(kit().load(path(), {}).error, Upsave.ERR_DIGEST_MISMATCH, "error")
+	done()
+
+
+func test_a_missing_file_gives_err_io() -> void:
+	var result := kit().load(path("missing.sav"), {})
+	check_eq(result.error, Upsave.ERR_IO, "error")
+	check(result.message != "", "a message")
+	done()
+
+
+func test_without_migrations_nothing_is_saved() -> void:
+	var result := Upsave.new().save(path(), player(), {})
+	check_eq(result.error, Upsave.ERR_MISSING_MIGRATION, "error")
+	check(not FileAccess.file_exists(path()), "no file")
+	done()
+
+
+func test_data_of_another_schema_is_not_saved() -> void:
+	var old := OldPlayer.new()
+	var result := kit().save(path(), old, {})
+	check_eq(result.error, Upsave.ERR_ENCODE, "error")
+	check(result.message.contains("inventory"), "the message names the field: %s" % result.message)
+	done()
+
+
+func test_a_failing_migration_reports_its_version() -> void:
+	save_v1()
+	var migrations := chain(3)
+	var broken: SaveMigration = load("res://tests/broken_migration.gd").new()
+	broken.version = 2
+	broken.name = "add_inventory"
+	broken.schema = migrations.migrations[1].schema
+	migrations.migrations[1] = broken
+	var upsave := Upsave.new()
+	upsave.migrations = migrations
+	var result := upsave.load(path(), {"allow_destructive": true})
+	check_eq(result.error, Upsave.ERR_MIGRATION_FAILED, "error")
+	check(result.message.contains("2"), "the message names the version: %s" % result.message)
+	done()
+
+
+func test_a_newer_file_is_rejected() -> void:
+	kit(3).save(path(), player(), {})
+	check_eq(kit(2).load(path(), {}).error, Upsave.ERR_FUTURE_SCHEMA, "error")
+	done()
+
+
+func test_backups_are_rotated() -> void:
+	var upsave := kit()
+	upsave.backups = 2
+	for i in 4:
+		var data := player()
+		data.hp = i
+		upsave.save(path(), data, {})
+	check_eq(upsave.load(path(), {}).data.hp, 3, "latest")
+	check(FileAccess.file_exists(path() + ".bak1"), "bak1")
+	check(FileAccess.file_exists(path() + ".bak2"), "bak2")
+	check(not FileAccess.file_exists(path() + ".bak3"), "no bak3")
+	done()
+
+
+func test_max_payload_limits_the_load() -> void:
+	kit().save(path(), player(), {})
+	var upsave := kit()
+	upsave.max_payload = 10
+	check_eq(upsave.load(path(), {}).error, Upsave.ERR_PAYLOAD_TOO_LARGE, "error")
+	done()
+
+
+func test_every_compression_round_trips() -> void:
+	for compression in [Upsave.COMPRESSION_NONE, Upsave.COMPRESSION_FAST, Upsave.COMPRESSION_SMALL]:
+		var upsave := kit()
+		upsave.compression = compression
+		check_eq(upsave.save(path(), player(), {}).error, Upsave.OK, "save %d" % compression)
+		var result := upsave.load(path(), {})
+		check_eq(result.error, Upsave.OK, "load %d: %s" % [compression, result.message])
+	done()
+
+
+func test_the_chain_saved_as_a_resource_works() -> void:
+	var file := dir.path_join("index.tres")
+	check_eq(ResourceSaver.save(chain(3), file), OK, "ResourceSaver.save")
+	var upsave := Upsave.new()
+	upsave.migrations = load(file)
+	save_v1()
+	var result := upsave.load(path(), {"allow_destructive": true})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	done()
