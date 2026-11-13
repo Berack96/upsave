@@ -53,6 +53,7 @@ deserializer.
 | `container_version`, `format`, compression and the other bits of `flags` are known (zstd needs the `zstd` cargo feature) | `UnsupportedContainer` |
 | The payload is not encrypted (this version has no keys) | `DecryptFailed` |
 | `meta_len` fits in the file and `digest` matches | `DigestMismatch` |
+| The decompressed payload is at most `Limits::max_payload` bytes, 256 MiB by default | `PayloadTooLarge` |
 | Metadata and payload decode as the expected types | `Decode` |
 
 The slot list reads only the header and the metadata (`read_meta`): it checks `header_crc` but not

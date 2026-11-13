@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 use crate::container::split;
-use crate::{Limits, Loaded, Meta, Result, decode, replace_meta};
+use crate::{Limits, Loaded, Meta, Result, decode_with, replace_meta};
 
 /// Which file `load_or_recover` loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,17 +55,7 @@ pub fn load_or_recover<T: DeserializeOwned>(
     path: impl AsRef<Path>,
     backups: u32,
 ) -> Result<(Loaded<T>, Source)> {
-    let path = path.as_ref();
-    let error = match load(path) {
-        Ok(loaded) => return Ok((loaded, Source::Main)),
-        Err(error) => error,
-    };
-    for n in 1..=backups {
-        if let Ok(loaded) = load(&backup_path(path, n)) {
-            return Ok((loaded, Source::Backup(n)));
-        }
-    }
-    Err(error)
+    load_or_recover_with(path, backups, &Limits::default())
 }
 
 /// `load_or_recover` with the given limits instead of the default ones.
@@ -74,8 +64,17 @@ pub fn load_or_recover_with<T: DeserializeOwned>(
     backups: u32,
     limits: &Limits,
 ) -> Result<(Loaded<T>, Source)> {
-    let _ = (path, backups, limits);
-    todo!()
+    let path = path.as_ref();
+    let error = match load(path, limits) {
+        Ok(loaded) => return Ok((loaded, Source::Main)),
+        Err(error) => error,
+    };
+    for n in 1..=backups {
+        if let Ok(loaded) = load(&backup_path(path, n), limits) {
+            return Ok((loaded, Source::Backup(n)));
+        }
+    }
+    Err(error)
 }
 
 /// Replaces the metadata of the file at `path`, leaving the payload bytes as they are.
@@ -85,8 +84,8 @@ pub fn save_meta(path: impl AsRef<Path>, meta: &Meta) -> Result<()> {
     write_atomic(path, &bytes)
 }
 
-fn load<T: DeserializeOwned>(path: &Path) -> Result<Loaded<T>> {
-    decode(&fs::read(path)?)
+fn load<T: DeserializeOwned>(path: &Path, limits: &Limits) -> Result<Loaded<T>> {
+    decode_with(&fs::read(path)?, limits)
 }
 
 /// `write_atomic` with the content written by `write`, so tests can interrupt it.

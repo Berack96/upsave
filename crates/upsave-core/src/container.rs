@@ -80,20 +80,19 @@ impl Default for Limits {
 
 /// `decode` with the given limits instead of the default ones.
 pub fn decode_with<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loaded<T>> {
-    let _ = (bytes, limits);
-    todo!()
-}
-
-/// Verifies and decodes a whole container.
-pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>> {
     let (header, meta, payload) = split(bytes)?;
-    let payload = decompress(header.compression, payload)?;
+    let payload = decompress(header.compression, payload, limits.max_payload)?;
     let value = postcard::from_bytes(&payload).map_err(|e| Error::Decode(e.to_string()))?;
     Ok(Loaded {
         header,
         meta: decode_meta(meta)?,
         value,
     })
+}
+
+/// Verifies and decodes a whole container.
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>> {
+    decode_with(bytes, &Limits::default())
 }
 
 /// Reads header and metadata only, without reading the payload.
@@ -233,19 +232,28 @@ fn compress(compression: Compression, payload: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
-// shortcut: the decompressed size is not bounded, a crafted file can use a lot of memory; cap it if saves are shared.
-fn decompress(compression: Compression, payload: &[u8]) -> Result<Vec<u8>> {
+fn decompress(compression: Compression, payload: &[u8], limit: usize) -> Result<Vec<u8>> {
     let decode = |e: std::io::Error| Error::Decode(e.to_string());
     match compression {
+        Compression::None if payload.len() > limit => Err(Error::PayloadTooLarge { limit }),
         Compression::None => Ok(payload.to_vec()),
-        Compression::Fast => {
-            let mut out = Vec::new();
-            FrameDecoder::new(payload)
-                .read_to_end(&mut out)
-                .map_err(decode)?;
-            Ok(out)
-        }
+        Compression::Fast => read_limited(FrameDecoder::new(payload), limit),
         #[cfg(feature = "zstd")]
-        Compression::Small => zstd::decode_all(payload).map_err(decode),
+        Compression::Small => {
+            read_limited(zstd::Decoder::with_buffer(payload).map_err(decode)?, limit)
+        }
     }
+}
+
+/// Reads at most one byte past `limit`, enough to tell that the data is too large.
+fn read_limited(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    reader
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut out)
+        .map_err(|e| Error::Decode(e.to_string()))?;
+    if out.len() > limit {
+        return Err(Error::PayloadTooLarge { limit });
+    }
+    Ok(out)
 }
