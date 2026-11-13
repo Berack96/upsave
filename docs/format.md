@@ -62,6 +62,57 @@ the digest, which needs the payload.
 Replacing the metadata (`replace_meta`, `save_meta` on a file) writes the same payload bytes behind
 the new header and metadata, with the digest computed again.
 
+## Schema
+
+`schema.json` describes the payload of one version. Its hash, written in `schema_hash`, is the
+BLAKE3 of the canonical form truncated to 16 bytes: the same JSON, compact, with the named types
+sorted by name and the fields in their declared order.
+
+```json
+{
+  "root": { "ref": "Player" },
+  "types": {
+    "Player": { "struct": [
+      { "name": "name", "type": "string" },
+      { "name": "inventory", "type": { "list": "u32" } },
+      { "name": "pet", "type": { "option": { "ref": "Pet" } } },
+      { "name": "stats", "type": { "map": ["string", "f32"] } }
+    ] },
+    "Pet": { "enum": [
+      { "name": "None", "fields": [] },
+      { "name": "Cat", "fields": [{ "name": "lives", "type": "u8" }] }
+    ] }
+  }
+}
+```
+
+- Primitives: `bool`, `u8` `u16` `u32` `u64`, `i8` `i16` `i32` `i64`, `f32` `f64`, `string`.
+- `{"option": T}`, `{"list": T}`, `{"map": [K, V]}` with `K` a `bool`, an integer or a `string`,
+  `{"ref": "Name"}` for a struct or enum of `types`. An option cannot directly contain another.
+- The variants of a tuple enum name their fields `"0"`, `"1"`…
+
+The payload of a schema is the `postcard` encoding of the Rust types it describes: integers of more
+than one byte as varints (signed ones zigzag first), `f32`/`f64` little-endian, strings, lists and
+maps prefixed by their length, maps sorted by key, options as `0` or `1` followed by the value,
+enums as the varint index of the variant followed by its fields, structs as their fields in order.
+Data nested more than 128 levels deep is rejected.
+
+## Migrations
+
+`decode_dynamic` and `load_dynamic` read a file of any version and bring it to the latest one:
+
+| Check | Error |
+|---|---|
+| The checks of [Reading](#reading) | as above |
+| `schema_version` is not newer than the latest migration | `FutureSchema` |
+| The chain has a migration for `schema_version` | `MissingMigration` |
+| `schema_hash` is the hash of the snapshot of `schema_version` | `SchemaMismatch` |
+| No migration of the chain loses data, or `allow_destructive` is set | `DestructiveMigrationBlocked` |
+| Each migration succeeds and returns a value of its schema | `MigrationFailed` |
+
+Before a migration, `load_dynamic` copies the file to `<name>.v<version>.bak`; with `rewrite` it
+then writes the file again at the latest version, with the same compression and metadata.
+
 ## Files on disk
 
 - Writes are atomic: the bytes go to `<name>.tmp` in the same folder, which is synced and renamed
@@ -75,5 +126,6 @@ the new header and metadata, with the digest computed again.
 
 ## Golden files
 
-`tests/golden/v1-*.sav` are files written by container version 1, one per compression. The tests
-check that they still load.
+`tests/golden/v1-*.sav` are files written by container version 1, one per compression, and
+`v1-player.sav` a file of version 1 of the schemas in `tests/golden/migrations/`. The tests check
+that they still load.

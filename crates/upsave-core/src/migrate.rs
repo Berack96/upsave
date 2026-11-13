@@ -1,8 +1,13 @@
 //! Chain of migrations on dynamic values, applied on load.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::{Compression, Limits, Loaded, Meta, Result, Schema, Value};
+use crate::container::{decode_payload, encode_payload};
+use crate::{
+    Compression, Error, Header, Limits, Loaded, Meta, Result, Schema, Value, decode_value,
+    encode_value, write_atomic,
+};
 
 /// Converts the value of version `N - 1` into the value of version `N`.
 pub type MigrateFn = Box<dyn Fn(Value) -> std::result::Result<Value, String> + Send + Sync>;
@@ -24,21 +29,72 @@ pub struct Migrations {
 }
 
 impl Migrations {
-    pub fn new(list: Vec<Migration>) -> Result<Migrations> {
-        let _ = list;
-        todo!()
+    pub fn new(mut list: Vec<Migration>) -> Result<Migrations> {
+        list.sort_by_key(|m| m.version);
+        if let Some(pair) = list.windows(2).find(|p| p[0].version == p[1].version) {
+            return Err(Error::DuplicateMigration {
+                version: pair[0].version,
+            });
+        }
+        for (i, migration) in list.iter().enumerate() {
+            let version = i as u16 + 1;
+            if migration.version != version || (version > 1 && migration.migrate.is_none()) {
+                return Err(Error::MissingMigration { version });
+            }
+            migration.schema.validate()?;
+        }
+        if list.is_empty() {
+            return Err(Error::MissingMigration { version: 1 });
+        }
+        Ok(Migrations { list })
     }
 
     /// The current version, the one new files are written with.
     pub fn latest(&self) -> u16 {
-        let _ = &self.list;
-        todo!()
+        self.list.len() as u16
     }
 
     /// The schema snapshot of `version`.
     pub fn schema(&self, version: u16) -> Option<&Schema> {
-        let _ = version;
-        todo!()
+        let index = (version as usize).checked_sub(1)?;
+        self.list.get(index).map(|m| &m.schema)
+    }
+
+    /// Brings `payload`, written with `header`, to the latest version.
+    fn upgrade(&self, header: &Header, payload: &[u8], options: &LoadOptions) -> Result<Value> {
+        let (version, latest) = (header.schema_version, self.latest());
+        if version > latest {
+            return Err(Error::FutureSchema { version, latest });
+        }
+        let Some(schema) = self.schema(version) else {
+            return Err(Error::MissingMigration { version });
+        };
+        if header.schema_hash != schema.hash() {
+            return Err(Error::SchemaMismatch);
+        }
+        let steps = &self.list[version as usize..];
+        let blocked: Vec<_> = steps
+            .iter()
+            .filter(|m| m.destructive)
+            .map(|m| (m.version, m.name.clone()))
+            .collect();
+        if !blocked.is_empty() && !options.allow_destructive {
+            return Err(Error::DestructiveMigrationBlocked {
+                migrations: blocked,
+            });
+        }
+
+        let mut value = decode_value(schema, payload)?;
+        for step in steps {
+            let failed = |message: String| Error::MigrationFailed {
+                version: step.version,
+                message,
+            };
+            let migrate = step.migrate.as_ref().expect("checked by Migrations::new");
+            value = migrate(value).map_err(failed)?;
+            encode_value(&step.schema, &value).map_err(|e| failed(e.to_string()))?;
+        }
+        Ok(value)
     }
 }
 
@@ -58,8 +114,16 @@ pub fn encode_dynamic(
     compression: Compression,
     migrations: &Migrations,
 ) -> Result<Vec<u8>> {
-    let _ = (value, meta, compression, migrations);
-    todo!()
+    let latest = migrations.latest();
+    let schema = migrations
+        .schema(latest)
+        .expect("a chain has its latest version");
+    let header = Header {
+        compression,
+        schema_version: latest,
+        schema_hash: schema.hash(),
+    };
+    encode_payload(&encode_value(schema, value)?, meta, &header)
 }
 
 /// Decodes a file of any known version and brings its value to the latest one.
@@ -69,8 +133,13 @@ pub fn decode_dynamic(
     migrations: &Migrations,
     options: &LoadOptions,
 ) -> Result<Loaded<Value>> {
-    let _ = (bytes, migrations, options);
-    todo!()
+    let (header, meta, payload) = decode_payload(bytes, &options.limits)?;
+    let value = migrations.upgrade(&header, &payload, options)?;
+    Ok(Loaded {
+        header,
+        meta,
+        value,
+    })
 }
 
 /// `decode_dynamic` on a file: before a migration the file is copied to `version_backup_path`.
@@ -79,12 +148,24 @@ pub fn load_dynamic(
     migrations: &Migrations,
     options: &LoadOptions,
 ) -> Result<Loaded<Value>> {
-    let _ = (path, migrations, options);
-    todo!()
+    let path = path.as_ref();
+    let bytes = fs::read(path)?;
+    let loaded = decode_dynamic(&bytes, migrations, options)?;
+    let version = loaded.header.schema_version;
+    if version < migrations.latest() {
+        write_atomic(version_backup_path(path, version), &bytes)?;
+        if options.rewrite {
+            let compression = loaded.header.compression;
+            let bytes = encode_dynamic(&loaded.value, &loaded.meta, compression, migrations)?;
+            write_atomic(path, &bytes)?;
+        }
+    }
+    Ok(loaded)
 }
 
 /// Path of the copy of `path` made before migrating it from `version`: `<name>.v<version>.bak`.
 pub fn version_backup_path(path: impl AsRef<Path>, version: u16) -> PathBuf {
-    let _ = (path, version);
-    todo!()
+    let mut name = path.as_ref().as_os_str().to_owned();
+    name.push(format!(".v{version}.bak"));
+    PathBuf::from(name)
 }
