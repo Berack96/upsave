@@ -7,8 +7,9 @@ on:
 
 permissions: {}
 
+# Draft runs skip every job: in their own group, they cannot cancel the run of a PR just marked ready.
 concurrency:
-  group: pr-${{ github.ref }}
+  group: pr-${{ github.ref }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: true
 
 jobs:
