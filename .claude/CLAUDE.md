@@ -27,7 +27,14 @@ When committed work is explicitly requested (a feature, a fix, or other work str
 The [README.md](../README.md) at the root is the source of general knowledge about the repository (structure, setup, workflow), while the product info of each project lives **only** in its README. When you need to understand *what* a project does or *why*, read its README (and the code), not this file.
 
 Projects in the repository:
-- **`<project>`**: <what it does, in one line>.
+- **`crates/upsave-core`**: container, formats, digests, encryption, migration engine; no engine dependencies.
+- **`crates/upsave-derive`**: proc-macro `#[derive(Saveable)]`.
+- **`crates/upsave`**: Rust facade (core + derive), the crate games use.
+- **`crates/upsave-cli`**: the `upsave` command line tool.
+- **`crates/upsave-godot`**: GDExtension that exposes the core to GDScript.
+- **`crates/upsave-ffi`**: C ABI of the core, used by the C# bindings.
+
+Until the README exists, `PLAN.md` describes the design and the development phases.
 
 This CLAUDE.md is only an operational map to find your way around: where things are, how to run them, which constraints to respect.
 
@@ -38,11 +45,14 @@ This CLAUDE.md is only an operational map to find your way around: where things 
 ## Commands
 
 ```bash
-<command>                         # <what it does>
+mise run setup                    # git hooks and rules of the repo
+mise run lint                     # cargo fmt + clippy with warnings as errors
+mise run lint:check               # format check only (pre-commit hook)
+mise run test                     # cargo test on the whole workspace
 ```
 
-**Tests**: <how to run them>. Do not invent test commands beyond these.
+**Tests**: `mise run test` (`cargo test --workspace`). Do not invent test commands beyond these.
 
 ## Architecture
 
-<Structure of the repository and constraints that cannot be inferred from the code.>
+Cargo workspace with the crates in `crates/`. Toolchain pinned in `rust-toolchain.toml` and `.mise.toml` (keep them in sync), license and source rules of the dependencies in `deny.toml`. Only `upsave-godot` may depend on `godot`: everything else is tested with plain `cargo test`.
