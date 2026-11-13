@@ -41,7 +41,7 @@ pub struct SaveMigration {
     base: Base<Resource>,
 }
 
-/// The chain of migrations of a game, saved as `upsave/migrations/index.tres`.
+/// The chain of migrations of a game.
 #[derive(GodotClass)]
 #[class(base = Resource, init)]
 pub struct SaveMigrations {
@@ -148,7 +148,8 @@ impl Upsave {
     #[constant]
     pub const ERR_DECODE: i64 = 16;
 
-    /// Saves `data` at the latest version, rotating the backups. `meta` takes `slot_name`,
+    /// Saves `data` at the latest version, rotating the backups. Only its properties are checked
+    /// against the schema, not its class. `meta` takes `slot_name`,
     /// `play_time_secs`, `fields` (strings), `screenshot` (bytes) and `saved_at` (now if missing).
     #[func]
     fn save(&self, path: GString, data: Gd<SaveData>, meta: VarDictionary) -> Gd<UpsaveResult> {
@@ -167,7 +168,9 @@ impl Upsave {
                 other => return Err(Error::Encode(format!("unknown compression {other}"))),
             };
             let bytes = encode_dynamic(&value, &meta_from(&meta), compression, &chain)?;
-            let backups = u32::try_from(self.backups).unwrap_or(0);
+            let backups = u32::try_from(self.backups).map_err(|_| {
+                Error::Encode(format!("backups must be 0 or more, not {}", self.backups))
+            })?;
             write_with_backups(globalize(&path), &bytes, backups)?;
             Ok(latest)
         })();
@@ -190,7 +193,12 @@ impl Upsave {
                 allow_destructive: flag("allow_destructive"),
                 rewrite: flag("rewrite"),
                 limits: Limits {
-                    max_payload: usize::try_from(self.max_payload).unwrap_or(0),
+                    max_payload: usize::try_from(self.max_payload).map_err(|_| {
+                        Error::Decode(format!(
+                            "max_payload must be 0 or more, not {}",
+                            self.max_payload
+                        ))
+                    })?,
                 },
             };
             let loaded = load_dynamic(globalize(&path), &chain, &options)?;

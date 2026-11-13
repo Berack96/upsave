@@ -1,5 +1,7 @@
 //! Conversions between Godot variants and the dynamic values of a schema.
 
+use std::collections::BTreeMap;
+
 use godot::classes::{Object, ProjectSettings, Script};
 use godot::prelude::*;
 use upsave_core::{Field, Schema, Type, TypeDef, Value};
@@ -98,7 +100,7 @@ pub fn to_value(schema: &Schema, ty: &Type, variant: &Variant) -> Converted<Valu
                 let Some(found) = variants.iter().find(|v| v.name == variant_name) else {
                     return Err(format!("{name} has no variant {variant_name}"));
                 };
-                let mut fields = std::collections::BTreeMap::new();
+                let mut fields = BTreeMap::new();
                 for field in &found.fields {
                     let value = dict.get(field.name.as_str()).unwrap_or_default();
                     fields.insert(
@@ -122,8 +124,8 @@ fn struct_fields(
     schema: &Schema,
     fields: &[Field],
     variant: &Variant,
-) -> Converted<std::collections::BTreeMap<String, Value>> {
-    let mut values = std::collections::BTreeMap::new();
+) -> Converted<BTreeMap<String, Value>> {
+    let mut values = BTreeMap::new();
     match variant.get_type() {
         VariantType::OBJECT => {
             let object: Gd<Object> = variant.try_to().map_err(|e| e.to_string())?;
@@ -276,7 +278,21 @@ pub fn to_objects(schema: &Schema, ty: &Type, variant: Variant) -> Converted<Var
                 }
                 object.to_variant()
             }
-            _ => variant,
+            Some(TypeDef::Enum(variants)) => {
+                let mut dict: VarDictionary = variant.to();
+                let name = dict.get_or_nil("variant").stringify().to_string();
+                let fields = variants
+                    .iter()
+                    .find(|v| v.name == name)
+                    .map_or(&[][..], |v| &v.fields);
+                for field in fields {
+                    let value =
+                        to_objects(schema, &field.ty, dict.get_or_nil(field.name.as_str()))?;
+                    dict.set(&field.name.as_str().to_variant(), &value);
+                }
+                dict.to_variant()
+            }
+            None => variant,
         },
         _ => variant,
     })

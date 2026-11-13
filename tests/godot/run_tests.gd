@@ -1,4 +1,4 @@
-# Runs every `test_*` method of the scripts `tests/test_*.gd` and exits with 1 if one fails.
+# Runs every `test_*` method of the test scripts and exits with 1 if one fails.
 extends SceneTree
 
 const SAVES := "res://.saves"
