@@ -21,6 +21,8 @@ func path(slot: String) -> String:
 ## `{"slot", "path", "error", "message", "version", "meta"}`: only the metadata is read.
 func list() -> Array[Dictionary]:
 	var slots: Array[Dictionary] = []
+	if not DirAccess.dir_exists_absolute(folder):
+		return slots
 	var suffix := "." + extension
 	for file in DirAccess.get_files_at(folder):
 		if not file.ends_with(suffix):
