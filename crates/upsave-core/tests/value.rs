@@ -404,3 +404,32 @@ fn a_reference_to_a_missing_type_is_an_error_not_a_panic() {
     ));
     assert!(matches!(decode_value(&schema, &[0]), Err(Error::Decode(_))));
 }
+
+fn chain_schema() -> Schema {
+    Schema::from_json(
+        r#"{"root":{"ref":"Node"},"types":{"Node":{"struct":[
+            {"name":"next","type":{"option":{"ref":"Node"}}}
+        ]}}}"#,
+    )
+    .unwrap()
+}
+
+fn chain(len: usize) -> Value {
+    let mut node = Value::Struct(fields([("next", Value::Null)]));
+    for _ in 1..len {
+        node = Value::Struct(fields([("next", node)]));
+    }
+    node
+}
+
+#[test]
+fn a_chain_of_100_nodes_round_trips() {
+    let bytes = encode_value(&chain_schema(), &chain(100)).unwrap();
+    assert_eq!(decode_value(&chain_schema(), &bytes).unwrap(), chain(100));
+}
+
+#[test]
+fn data_too_deep_to_load_is_not_written() {
+    let result = encode_value(&chain_schema(), &chain(1_000));
+    assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
+}
