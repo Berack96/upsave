@@ -306,3 +306,65 @@ func test_negative_settings_are_errors() -> void:
 	check(result.error != Upsave.OK, "save")
 	check(result.message.contains("backups"), "the message names the setting: %s" % result.message)
 	done()
+
+
+func corrupt(file_path: String) -> void:
+	var bytes := FileAccess.get_file_as_bytes(file_path)
+	bytes[bytes.size() - 1] ^= 1
+	var file := FileAccess.open(file_path, FileAccess.WRITE)
+	file.store_buffer(bytes)
+	file.close()
+
+
+## Three saves with `hp` 0, 1 and 2: the file and two backups.
+func three_saves() -> Upsave:
+	var upsave := kit()
+	upsave.backups = 2
+	for hp in 3:
+		var data := player()
+		data.hp = hp
+		upsave.save(path(), data, {})
+	return upsave
+
+
+func test_load_or_recover_loads_a_valid_file() -> void:
+	var result := three_saves().load_or_recover(path(), {})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	check_eq(result.backup, 0, "the file itself")
+	if result.data != null:
+		check_eq(result.data.hp, 2, "hp")
+	done()
+
+
+func test_load_or_recover_uses_the_most_recent_valid_backup() -> void:
+	var upsave := three_saves()
+	corrupt(path())
+	var result := upsave.load_or_recover(path(), {})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	check_eq(result.backup, 1, "backup")
+	if result.data != null:
+		check_eq(result.data.hp, 1, "hp")
+	corrupt(path() + ".bak1")
+	result = upsave.load_or_recover(path(), {})
+	check_eq(result.backup, 2, "second backup")
+	DirAccess.remove_absolute(path())
+	check_eq(upsave.load_or_recover(path(), {}).backup, 2, "missing file")
+	done()
+
+
+func test_load_or_recover_does_not_roll_back_a_file_that_needs_the_flag() -> void:
+	var upsave := three_saves()
+	save_v1()
+	var result := upsave.load_or_recover(path(), {})
+	check_eq(result.error, Upsave.ERR_DESTRUCTIVE_MIGRATION_BLOCKED, "error")
+	check(result.data == null, "no data from a backup")
+	done()
+
+
+func test_load_or_recover_reports_the_error_of_the_file() -> void:
+	var upsave := three_saves()
+	corrupt(path())
+	corrupt(path() + ".bak1")
+	corrupt(path() + ".bak2")
+	check_eq(upsave.load_or_recover(path(), {}).error, Upsave.ERR_DIGEST_MISMATCH, "error")
+	done()
