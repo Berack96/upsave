@@ -21,6 +21,12 @@ jobs:
     uses: Berack96/workflows/.github/workflows/test.yml@v1.0.0
     with:
       mise: true
+      cache: |
+        ~/.cargo/registry/index
+        ~/.cargo/registry/cache
+        ~/.cargo/git/db
+        target
+      cache-key: "**/Cargo.lock"
       # `lint` reformats without failing: check the format first.
       run: |
         mise run lint:check
