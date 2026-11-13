@@ -368,3 +368,20 @@ func test_load_or_recover_reports_the_error_of_the_file() -> void:
 	corrupt(path() + ".bak2")
 	check_eq(upsave.load_or_recover(path(), {}).error, Upsave.ERR_DIGEST_MISMATCH, "error")
 	done()
+
+
+func test_load_or_recover_does_not_rewrite_a_backup() -> void:
+	var upsave := kit(1)
+	upsave.backups = 2
+	var old := OldPlayer.new()
+	old.name = "Ada"
+	upsave.save(path(), old, {})
+	upsave.save(path(), old, {})
+	corrupt(path())
+	var bak1 := FileAccess.get_file_as_bytes(path() + ".bak1")
+	var result := kit().load_or_recover(path(), {"allow_destructive": true, "rewrite": true})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	check_eq(result.backup, 1, "from the backup")
+	check_eq(FileAccess.get_file_as_bytes(path() + ".bak1"), bak1, "the backup is untouched")
+	check(not FileAccess.file_exists(path() + ".bak1.v1.bak"), "no backup of the backup")
+	done()
