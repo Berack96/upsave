@@ -366,3 +366,41 @@ fn deep_nesting_is_rejected_without_overflowing_the_stack() {
     decode_value(&schema, &tree(50)).unwrap();
     assert_decode_error(&schema, &tree(100_000), "100 000 levels");
 }
+
+#[test]
+fn map_keys_of_the_wrong_type_or_repeated_are_rejected() {
+    for entries in [
+        vec![
+            (Value::String("a".into()), Value::UInt(1)),
+            (Value::Int(1), Value::UInt(1)),
+            (Value::Bool(true), Value::UInt(1)),
+            (Value::String("b".into()), Value::UInt(1)),
+        ],
+        vec![
+            (Value::String("a".into()), Value::UInt(1)),
+            (Value::String("a".into()), Value::UInt(2)),
+        ],
+    ] {
+        let mut value = dynamic();
+        set(&mut value, "map", Value::Map(entries.clone()));
+        let result = encode_value(&schema(), &value);
+        assert!(
+            matches!(result, Err(Error::Encode(_))),
+            "{entries:?}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_reference_to_a_missing_type_is_an_error_not_a_panic() {
+    let schema = Schema {
+        root: upsave_core::Type::Ref("Missing".into()),
+        types: Default::default(),
+    };
+    let value = Value::Struct(BTreeMap::new());
+    assert!(matches!(
+        encode_value(&schema, &value),
+        Err(Error::Encode(_))
+    ));
+    assert!(matches!(decode_value(&schema, &[0]), Err(Error::Decode(_))));
+}
