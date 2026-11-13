@@ -25,7 +25,7 @@ description = "Configure git for the project (rules and hooks from .gitconfig)"
 run = [
     "git config --local include.path ../.gitconfig",
     # "env-sync",
-    "echo '✅ Setup done. Add the setup steps of the project here (dependencies, .env, ...).'",
+    "echo '✅ Setup done.'",
 ]
 
 # The pre-commit hook and CI use the tasks below.
