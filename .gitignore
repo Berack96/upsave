@@ -12,3 +12,9 @@ Thumbs.db
 
 # Rust build output
 /target/
+
+# Godot: libraries built for the addon, the addon copied into the test project, import cache
+/addons/upsave/bin/
+/tests/godot/addons/
+.godot/
+/tests/godot/.saves/

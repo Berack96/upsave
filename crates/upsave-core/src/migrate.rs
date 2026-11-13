@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Converts the value of version `N - 1` into the value of version `N`.
-pub type MigrateFn = Box<dyn Fn(Value) -> std::result::Result<Value, String> + Send + Sync>;
+pub type MigrateFn = Box<dyn Fn(Value) -> std::result::Result<Value, String>>;
 
 /// The step to a version: its schema snapshot and the conversion from the previous one.
 pub struct Migration {

@@ -7,6 +7,7 @@ min_version = "2026.10.9"
 [tools]
 # Versions always pinned, so that local and CI use the same ones.
 rust = { version = "1.99.1", components = "rustfmt,clippy" }
+godot = "4.7.1-stable"
 # uv = "0.10.12"
 # node = "24.11.0"
 # "github:Berack96/env-sync" = "0.1.0"
@@ -43,4 +44,16 @@ run = "cargo fmt --all --check"
 
 [tasks.test]
 description = "Run the tests"
-run = "cargo test --workspace --all-features"
+run = ["cargo test --workspace --all-features", "mise run test:godot"]
+
+[tasks."test:godot"]
+description = "Build the addon and run the GDScript tests in headless Godot (Linux)"
+run = [
+    "cargo build -p upsave-godot",
+    "mkdir -p addons/upsave/bin && cp target/debug/libupsave_godot.so addons/upsave/bin/",
+    "rm -rf tests/godot/addons && mkdir -p tests/godot/addons && cp -r addons/upsave tests/godot/addons/",
+    # Listed before the first import: an extension loaded during it makes Godot abort on exit.
+    "mkdir -p tests/godot/.godot && echo res://addons/upsave/upsave.gdextension > tests/godot/.godot/extension_list.cfg",
+    "godot --headless --path tests/godot --import",
+    "godot --headless --path tests/godot -s res://run_tests.gd",
+]

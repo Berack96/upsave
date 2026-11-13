@@ -1,0 +1,7 @@
+; Test project of the addon: `mise run test:godot` copies the addon here and runs `run_tests.gd`.
+
+config_version=5
+
+[application]
+
+config/name="upsave tests"
