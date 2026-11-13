@@ -1,2 +1,5 @@
 # Normalize to LF every file git considers text.
 * text=auto eol=lf
+
+# Save files: never touch their bytes.
+*.sav binary

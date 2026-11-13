@@ -1,12 +1,14 @@
 //! Binary container v1: 58-byte header, metadata in clear, compressed payload.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{Read, Write};
 
+use lz4_flex::frame::{FrameDecoder, FrameEncoder};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use xxhash_rust::xxh3::xxh3_64;
 
-use crate::Result;
+use crate::{Error, Result};
 
 pub const MAGIC: [u8; 4] = *b"UPSV";
 pub const CONTAINER_VERSION: u8 = 1;
@@ -52,21 +54,175 @@ pub struct Loaded<T> {
 }
 
 /// Serializes, compresses and wraps `value` in a container.
-pub fn encode<T: Serialize>(_value: &T, _meta: &Meta, _header: &Header) -> Result<Vec<u8>> {
-    todo!()
+pub fn encode<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<Vec<u8>> {
+    let payload = postcard::to_stdvec(value).map_err(|e| Error::Encode(e.to_string()))?;
+    let payload = compress(header.compression, &payload)?;
+    assemble(header, meta, &payload)
 }
 
 /// Verifies and decodes a whole container.
-pub fn decode<T: DeserializeOwned>(_bytes: &[u8]) -> Result<Loaded<T>> {
-    todo!()
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>> {
+    let (header, meta, payload) = split(bytes)?;
+    let payload = decompress(header.compression, payload)?;
+    let value = postcard::from_bytes(&payload).map_err(|e| Error::Decode(e.to_string()))?;
+    Ok(Loaded {
+        header,
+        meta: decode_meta(meta)?,
+        value,
+    })
 }
 
 /// Reads header and metadata only, without reading the payload.
-pub fn read_meta(_reader: impl Read) -> Result<(Header, Meta)> {
-    todo!()
+pub fn read_meta(reader: impl Read) -> Result<(Header, Meta)> {
+    let mut reader = reader;
+    let mut head = Vec::with_capacity(HEADER_LEN);
+    (&mut reader)
+        .take(HEADER_LEN as u64)
+        .read_to_end(&mut head)?;
+    let (header, meta_len) = parse_header(&head)?;
+    // Grows with the bytes actually read: a forged `meta_len` cannot make it allocate.
+    let mut meta = Vec::new();
+    reader.take(meta_len as u64).read_to_end(&mut meta)?;
+    if meta.len() != meta_len {
+        return Err(Error::DigestMismatch);
+    }
+    Ok((header, decode_meta(&meta)?))
 }
 
 /// Returns the container with `meta` in place of its metadata and the same payload bytes.
-pub fn replace_meta(_bytes: &[u8], _meta: &Meta) -> Result<Vec<u8>> {
-    todo!()
+pub fn replace_meta(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
+    let (header, _, payload) = split(bytes)?;
+    assemble(&header, meta, payload)
+}
+
+const FLAG_COMPRESSION: u8 = 0b011;
+const FLAG_ENCRYPTED: u8 = 0b100;
+const FORMAT_BINARY: u8 = 0;
+
+impl Compression {
+    fn code(self) -> u8 {
+        match self {
+            Compression::None => 0,
+            Compression::Fast => 1,
+            #[cfg(feature = "zstd")]
+            Compression::Small => 2,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self> {
+        match code {
+            0 => Ok(Compression::None),
+            1 => Ok(Compression::Fast),
+            #[cfg(feature = "zstd")]
+            2 => Ok(Compression::Small),
+            _ => Err(Error::UnsupportedContainer),
+        }
+    }
+}
+
+fn assemble(header: &Header, meta: &Meta, payload: &[u8]) -> Result<Vec<u8>> {
+    let meta = postcard::to_stdvec(meta).map_err(|e| Error::Encode(e.to_string()))?;
+    let meta_len = u32::try_from(meta.len())
+        .map_err(|_| Error::Encode("metadata larger than 4 GiB".into()))?;
+
+    let mut bytes = Vec::with_capacity(HEADER_LEN + meta.len() + payload.len());
+    bytes.extend_from_slice(&MAGIC);
+    bytes.push(CONTAINER_VERSION);
+    bytes.push(header.compression.code());
+    bytes.push(FORMAT_BINARY);
+    bytes.push(0); // key_id: not encrypted
+    bytes.extend_from_slice(&header.schema_version.to_le_bytes());
+    bytes.extend_from_slice(&meta_len.to_le_bytes());
+    bytes.extend_from_slice(&header.schema_hash);
+    bytes.extend_from_slice(&[0; 28]); // digest and header_crc, written below
+    bytes.extend_from_slice(&meta);
+    bytes.extend_from_slice(payload);
+
+    let digest = xxh3_64(&bytes[HEADER_LEN..]);
+    bytes[30..38].copy_from_slice(&digest.to_le_bytes());
+    let crc = crc32fast::hash(&bytes[..54]);
+    bytes[54..58].copy_from_slice(&crc.to_le_bytes());
+    Ok(bytes)
+}
+
+/// Verifies the whole container and splits it into header, metadata and payload.
+fn split(bytes: &[u8]) -> Result<(Header, &[u8], &[u8])> {
+    let (header, meta_len) = parse_header(bytes)?;
+    let body = &bytes[HEADER_LEN..];
+    if body.len() < meta_len {
+        return Err(Error::DigestMismatch);
+    }
+    let mut digest = [0; 24];
+    digest[..8].copy_from_slice(&xxh3_64(body).to_le_bytes());
+    if bytes[30..54] != digest {
+        return Err(Error::DigestMismatch);
+    }
+    let (meta, payload) = body.split_at(meta_len);
+    Ok((header, meta, payload))
+}
+
+/// Checks the header at the start of `bytes` and returns it with the metadata length.
+fn parse_header(bytes: &[u8]) -> Result<(Header, usize)> {
+    if bytes.len() < MAGIC.len() || bytes[..4] != MAGIC {
+        return Err(Error::WrongMagic);
+    }
+    if bytes.len() < HEADER_LEN {
+        return Err(Error::HeaderCorrupted);
+    }
+    let crc = u32::from_le_bytes(bytes[54..58].try_into().unwrap());
+    if crc32fast::hash(&bytes[..54]) != crc {
+        return Err(Error::HeaderCorrupted);
+    }
+    let flags = bytes[5];
+    if bytes[4] != CONTAINER_VERSION
+        || flags & !(FLAG_COMPRESSION | FLAG_ENCRYPTED) != 0
+        || bytes[6] != FORMAT_BINARY
+    {
+        return Err(Error::UnsupportedContainer);
+    }
+    let compression = Compression::from_code(flags & FLAG_COMPRESSION)?;
+    if flags & FLAG_ENCRYPTED != 0 {
+        return Err(Error::DecryptFailed);
+    }
+    let header = Header {
+        compression,
+        schema_version: u16::from_le_bytes(bytes[8..10].try_into().unwrap()),
+        schema_hash: bytes[14..30].try_into().unwrap(),
+    };
+    let meta_len = u32::from_le_bytes(bytes[10..14].try_into().unwrap()) as usize;
+    Ok((header, meta_len))
+}
+
+fn decode_meta(bytes: &[u8]) -> Result<Meta> {
+    postcard::from_bytes(bytes).map_err(|e| Error::Decode(e.to_string()))
+}
+
+fn compress(compression: Compression, payload: &[u8]) -> Result<Vec<u8>> {
+    match compression {
+        Compression::None => Ok(payload.to_vec()),
+        Compression::Fast => {
+            let mut encoder = FrameEncoder::new(Vec::new());
+            encoder.write_all(payload)?;
+            encoder.finish().map_err(|e| Error::Encode(e.to_string()))
+        }
+        #[cfg(feature = "zstd")]
+        Compression::Small => Ok(zstd::encode_all(payload, 0)?),
+    }
+}
+
+// shortcut: the decompressed size is not bounded, a crafted file can use a lot of memory; cap it if saves are shared.
+fn decompress(compression: Compression, payload: &[u8]) -> Result<Vec<u8>> {
+    let decode = |e: std::io::Error| Error::Decode(e.to_string());
+    match compression {
+        Compression::None => Ok(payload.to_vec()),
+        Compression::Fast => {
+            let mut out = Vec::new();
+            FrameDecoder::new(payload)
+                .read_to_end(&mut out)
+                .map_err(decode)?;
+            Ok(out)
+        }
+        #[cfg(feature = "zstd")]
+        Compression::Small => zstd::decode_all(payload).map_err(decode),
+    }
 }
