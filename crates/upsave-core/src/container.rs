@@ -66,7 +66,7 @@ pub const DEFAULT_MAX_PAYLOAD: usize = 256 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Largest uncompressed payload accepted, in bytes: the memory the loaded data may take.
-    /// For dynamic values it also bounds the memory of the decoded `Value`s.
+    /// For dynamic values it also bounds, roughly, the memory of the decoded `Value`s.
     pub max_payload: usize,
 }
 

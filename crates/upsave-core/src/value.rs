@@ -41,7 +41,8 @@ pub fn decode_value(schema: &Schema, bytes: &[u8]) -> Result<Value> {
     decode_value_with(schema, bytes, &Limits::default())
 }
 
-/// `decode_value` with the given limits: `max_payload` bounds the memory of the decoded values.
+/// `decode_value` with the given limits: `max_payload` bounds, roughly, the memory of the
+/// decoded values.
 pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Result<Value> {
     let limit = limits.max_payload;
     let mut reader = Reader {
@@ -275,7 +276,7 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn spend(&mut self, bytes: usize) -> Step {
-        self.budget = self.budget.checked_sub(bytes).ok_or(Fail {
+        self.budget = self.budget.checked_sub(bytes).ok_or_else(|| Fail {
             too_large: true,
             ..Fail::new("the values take too much memory")
         })?;
@@ -335,7 +336,10 @@ impl Reader<'_> {
 
     fn value(&mut self, schema: &Schema, ty: &Type, depth: usize) -> Step<Value> {
         let depth = nest(ty, depth)?;
-        self.spend(size_of::<Value>())?;
+        // An option is one `Value`: the inner one, or `Null`.
+        if !matches!(ty, Type::Option(_)) {
+            self.spend(size_of::<Value>())?;
+        }
         Ok(match ty {
             Type::Bool => match self.byte()? {
                 0 => Value::Bool(false),
@@ -360,7 +364,10 @@ impl Reader<'_> {
                 Value::String(s.to_owned())
             }
             Type::Option(inner) => match self.byte()? {
-                0 => Value::Null,
+                0 => {
+                    self.spend(size_of::<Value>())?;
+                    Value::Null
+                }
                 1 => self.value(schema, inner, depth)?,
                 _ => return Err(Fail::new("option tag other than 0 or 1")),
             },

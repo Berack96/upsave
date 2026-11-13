@@ -105,7 +105,7 @@ writing.
 | Check | Error |
 |---|---|
 | The checks of [Reading](#reading) | as above |
-| The decoded values take at most `Limits::max_payload` bytes of memory | `PayloadTooLarge` |
+| The decoded values take roughly at most `Limits::max_payload` bytes of memory: each value counts about 56 bytes, so a payload of a few MiB of small values can reach the 256 MiB default | `PayloadTooLarge` |
 | `schema_version` is not newer than the latest migration | `FutureSchema` |
 | The chain has a migration for `schema_version` | `MissingMigration` |
 | `schema_hash` is the hash of the snapshot of `schema_version` | `SchemaMismatch` |

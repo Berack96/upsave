@@ -18,8 +18,9 @@ pub enum Error {
     /// The payload is encrypted and the key is missing or wrong.
     #[error("the file cannot be decrypted")]
     DecryptFailed,
-    /// The decompressed payload would be larger than `Limits::max_payload`.
-    #[error("the data is larger than the limit of {limit} bytes")]
+    /// The uncompressed payload, or the dynamic values decoded from it, would take more than
+    /// `Limits::max_payload` bytes.
+    #[error("the data takes more than the limit of {limit} bytes")]
     PayloadTooLarge { limit: usize },
     /// The schema is not valid: the message says why.
     #[error("invalid schema: {0}")]
