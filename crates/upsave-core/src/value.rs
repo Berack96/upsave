@@ -4,7 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-use crate::{Error, Field, Result, Schema, Type, TypeDef};
+use crate::{Error, Field, Limits, Result, Schema, Type, TypeDef};
 
 /// A value of any schema, without a Rust type: what GDScript and C# migrations work on.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +46,12 @@ pub fn decode_value(schema: &Schema, bytes: &[u8]) -> Result<Value> {
         return Err(Error::Decode("bytes left after the data".into()));
     }
     Ok(value)
+}
+
+/// `decode_value` with the given limits: `max_payload` bounds the memory of the decoded values.
+pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Result<Value> {
+    let _ = (schema, bytes, limits);
+    todo!()
 }
 
 /// Lists, maps and named types nested deeper than this are rejected, when reading and when

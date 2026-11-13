@@ -21,4 +21,4 @@ pub use migrate::{
     version_backup_path,
 };
 pub use schema::{Field, Schema, Type, TypeDef, Variant};
-pub use value::{Value, decode_value, encode_value};
+pub use value::{Value, decode_value, decode_value_with, encode_value};
