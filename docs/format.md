@@ -87,6 +87,9 @@ sorted by name and the fields in their declared order.
 ```
 
 - Primitives: `bool`, `u8` `u16` `u32` `u64`, `i8` `i16` `i32` `i64`, `f32` `f64`, `string`.
+- Godot value types, encoded as their `f32` components in order: `vector2` (x, y), `vector3`,
+  `vector4` and `quaternion` (x, y, z, w), `color` (r, g, b, a), `rect2` (position x, y, size x, y);
+  `string_name` is encoded as a `string`.
 - `{"option": T}`, `{"list": T}`, `{"map": [K, V]}` with `K` a `bool`, an integer or a `string`,
   `{"ref": "Name"}` for a struct or enum of `types`. An option cannot directly contain another.
 - The variants of a tuple enum name their fields `"0"`, `"1"`…
