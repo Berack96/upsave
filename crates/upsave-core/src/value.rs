@@ -36,22 +36,28 @@ pub fn encode_value(schema: &Schema, value: &Value) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Decodes `bytes` as the root type of `schema`.
+/// Decodes `bytes` as the root type of `schema`, with the default limits.
 pub fn decode_value(schema: &Schema, bytes: &[u8]) -> Result<Value> {
-    let mut reader = Reader { bytes, pos: 0 };
-    let value = reader
-        .value(schema, &schema.root, 0)
-        .map_err(|f| Error::Decode(f.message()))?;
-    if reader.pos != bytes.len() {
-        return Err(Error::Decode("bytes left after the data".into()));
-    }
-    Ok(value)
+    decode_value_with(schema, bytes, &Limits::default())
 }
 
 /// `decode_value` with the given limits: `max_payload` bounds the memory of the decoded values.
 pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Result<Value> {
-    let _ = (schema, bytes, limits);
-    todo!()
+    let limit = limits.max_payload;
+    let mut reader = Reader {
+        bytes,
+        pos: 0,
+        budget: limit,
+    };
+    let fail = |f: Fail| match f.too_large {
+        true => Error::PayloadTooLarge { limit },
+        false => Error::Decode(f.message()),
+    };
+    let value = reader.value(schema, &schema.root, 0).map_err(fail)?;
+    if reader.pos != bytes.len() {
+        return Err(Error::Decode("bytes left after the data".into()));
+    }
+    Ok(value)
 }
 
 /// Lists, maps and named types nested deeper than this are rejected, when reading and when
@@ -73,6 +79,8 @@ fn nest(ty: &Type, depth: usize) -> Step<usize> {
 struct Fail {
     path: Vec<String>,
     message: String,
+    /// The decoded values would take more memory than `Limits::max_payload`.
+    too_large: bool,
 }
 
 impl Fail {
@@ -80,6 +88,7 @@ impl Fail {
         Fail {
             path: Vec::new(),
             message: message.into(),
+            too_large: false,
         }
     }
 
@@ -260,9 +269,19 @@ fn zigzag(i: i64) -> u64 {
 struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
+    /// Memory the values decoded from here on may still take, in bytes.
+    budget: usize,
 }
 
 impl Reader<'_> {
+    fn spend(&mut self, bytes: usize) -> Step {
+        self.budget = self.budget.checked_sub(bytes).ok_or(Fail {
+            too_large: true,
+            ..Fail::new("the values take too much memory")
+        })?;
+        Ok(())
+    }
+
     fn take(&mut self, n: usize) -> Step<&[u8]> {
         if n > self.bytes.len() - self.pos {
             return Err(Fail::new("the data ends too early"));
@@ -316,6 +335,7 @@ impl Reader<'_> {
 
     fn value(&mut self, schema: &Schema, ty: &Type, depth: usize) -> Step<Value> {
         let depth = nest(ty, depth)?;
+        self.spend(size_of::<Value>())?;
         Ok(match ty {
             Type::Bool => match self.byte()? {
                 0 => Value::Bool(false),
@@ -334,6 +354,7 @@ impl Reader<'_> {
             Type::F64 => Value::Float(f64::from_le_bytes(self.take(8)?.try_into().unwrap())),
             Type::String => {
                 let len = self.len()?;
+                self.spend(len)?;
                 let bytes = self.take(len)?;
                 let s = std::str::from_utf8(bytes).map_err(|_| Fail::new("invalid UTF-8"))?;
                 Value::String(s.to_owned())

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::container::{decode_payload, encode_payload};
 use crate::{
-    Compression, Error, Header, Limits, Loaded, Meta, Result, Schema, Value, decode_value,
+    Compression, Error, Header, Limits, Loaded, Meta, Result, Schema, Value, decode_value_with,
     encode_value, write_atomic,
 };
 
@@ -84,7 +84,7 @@ impl Migrations {
             });
         }
 
-        let mut value = decode_value(schema, payload)?;
+        let mut value = decode_value_with(schema, payload, &options.limits)?;
         for step in steps {
             let failed = |message: String| Error::MigrationFailed {
                 version: step.version,
