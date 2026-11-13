@@ -1,0 +1,16 @@
+# cargo-deny configuration, used by the security check of CI.
+
+[advisories]
+# Unmaintained crates are reported only among the direct dependencies.
+unmaintained = "workspace"
+
+[licenses]
+# Permissive licenses only, compatible with distributing upsave under MIT.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+
+[bans]
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
