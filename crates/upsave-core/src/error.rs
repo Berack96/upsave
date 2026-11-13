@@ -21,6 +21,9 @@ pub enum Error {
     /// The decompressed payload would be larger than `Limits::max_payload`.
     #[error("the data is larger than the limit of {limit} bytes")]
     PayloadTooLarge { limit: usize },
+    /// The schema is not valid: the message says why.
+    #[error("invalid schema: {0}")]
+    InvalidSchema(String),
     /// The data could not be serialized.
     #[error("cannot encode the data: {0}")]
     Encode(String),
