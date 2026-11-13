@@ -425,3 +425,23 @@ fn load_dynamic_of_the_latest_version_makes_no_backup() {
 fn bless_golden_v1_player() {
     fs::write(golden("v1-player.sav"), v1_file()).unwrap();
 }
+
+#[test]
+fn decode_dynamic_limits_the_memory_of_the_values() {
+    let schema = Schema::from_json(r#"{"root":{"list":"bool"},"types":{}}"#).unwrap();
+    let migrations = Migrations::new(vec![Migration {
+        version: 1,
+        name: "init".into(),
+        schema: schema.clone(),
+        destructive: false,
+        migrate: None,
+    }])
+    .unwrap();
+    // 10 MB of bools: within the default limit as bytes, far over it as values.
+    let bytes = encode(&vec![true; 10_000_000], &meta(), &header(1, &schema)).unwrap();
+    let result = decode_dynamic(&bytes, &migrations, &LoadOptions::default());
+    assert!(
+        matches!(result, Err(Error::PayloadTooLarge { limit }) if limit == upsave_core::DEFAULT_MAX_PAYLOAD),
+        "{result:?}"
+    );
+}

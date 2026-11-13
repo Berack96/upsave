@@ -433,3 +433,22 @@ fn data_too_deep_to_load_is_not_written() {
     let result = encode_value(&chain_schema(), &chain(1_000));
     assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
 }
+
+#[test]
+fn the_memory_of_the_values_counts_against_the_limit() {
+    let schema = root(r#"{"list":"bool"}"#);
+    let bytes = postcard::to_stdvec(&vec![true; 1000]).unwrap();
+    let limits = upsave_core::Limits {
+        max_payload: bytes.len(),
+    };
+    // The bytes fit the limit, the 1000 values built from them do not.
+    let result = upsave_core::decode_value_with(&schema, &bytes, &limits);
+    assert!(
+        matches!(result, Err(Error::PayloadTooLarge { limit }) if limit == bytes.len()),
+        "{result:?}"
+    );
+    assert_eq!(
+        decode_value(&schema, &bytes).unwrap(),
+        Value::List(vec![Value::Bool(true); 1000])
+    );
+}
