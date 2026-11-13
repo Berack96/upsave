@@ -48,10 +48,10 @@ This CLAUDE.md is only an operational map to find your way around: where things 
 mise run setup                    # git hooks and rules of the repo
 mise run lint                     # cargo fmt + clippy with warnings as errors
 mise run lint:check               # format check only (pre-commit hook)
-mise run test                     # cargo test on the whole workspace
+mise run test                     # cargo test on the whole workspace, all features
 ```
 
-**Tests**: `mise run test` (`cargo test --workspace`). Do not invent test commands beyond these.
+**Tests**: `mise run test` (`cargo test --workspace --all-features`). Do not invent test commands beyond these.
 
 ## Architecture
 

@@ -33,7 +33,7 @@ run = [
 description = "Format the code and check it with the linters"
 run = [
     "cargo fmt --all",
-    "cargo clippy --workspace --all-targets -- -D warnings",
+    "cargo clippy --workspace --all-targets --all-features -- -D warnings",
 ]
 
 [tasks."lint:check"]
@@ -43,4 +43,4 @@ run = "cargo fmt --all --check"
 
 [tasks.test]
 description = "Run the tests"
-run = "cargo test --workspace"
+run = "cargo test --workspace --all-features"
