@@ -1,0 +1,11 @@
+{
+  "root": { "ref": "Player" },
+  "types": {
+    "Player": { "struct": [
+      { "name": "name", "type": "string" },
+      { "name": "hp", "type": "i32" },
+      { "name": "legacy_score", "type": "u32" },
+      { "name": "inventory", "type": { "list": "u32" } }
+    ] }
+  }
+}

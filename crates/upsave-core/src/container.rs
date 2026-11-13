@@ -56,8 +56,7 @@ pub struct Loaded<T> {
 /// Serializes, compresses and wraps `value` in a container.
 pub fn encode<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<Vec<u8>> {
     let payload = postcard::to_stdvec(value).map_err(|e| Error::Encode(e.to_string()))?;
-    let payload = compress(header.compression, &payload)?;
-    assemble(header, meta, &payload)
+    encode_payload(&payload, meta, header)
 }
 
 /// Default of `Limits::max_payload`: 256 MiB.
@@ -66,7 +65,8 @@ pub const DEFAULT_MAX_PAYLOAD: usize = 256 * 1024 * 1024;
 /// Bounds that protect decoding from crafted files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Largest payload accepted once decompressed, in bytes.
+    /// Largest uncompressed payload accepted, in bytes: the memory the loaded data may take.
+    /// For dynamic values it also bounds, roughly, the memory of the decoded `Value`s.
     pub max_payload: usize,
 }
 
@@ -80,12 +80,11 @@ impl Default for Limits {
 
 /// `decode` with the given limits instead of the default ones.
 pub fn decode_with<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loaded<T>> {
-    let (header, meta, payload) = split(bytes)?;
-    let payload = decompress(header.compression, payload, limits.max_payload)?;
+    let (header, meta, payload) = decode_payload(bytes, limits)?;
     let value = postcard::from_bytes(&payload).map_err(|e| Error::Decode(e.to_string()))?;
     Ok(Loaded {
         header,
-        meta: decode_meta(meta)?,
+        meta,
         value,
     })
 }
@@ -115,6 +114,18 @@ pub fn read_meta(mut reader: impl Read) -> Result<(Header, Meta)> {
 pub fn replace_meta(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
     let (header, _, payload) = split(bytes)?;
     assemble(&header, meta, payload)
+}
+
+/// Compresses an already serialized payload and wraps it in a container.
+pub(crate) fn encode_payload(payload: &[u8], meta: &Meta, header: &Header) -> Result<Vec<u8>> {
+    assemble(header, meta, &compress(header.compression, payload)?)
+}
+
+/// Verifies a container and returns its header, metadata and decompressed payload.
+pub(crate) fn decode_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, Meta, Vec<u8>)> {
+    let (header, meta, payload) = split(bytes)?;
+    let payload = decompress(header.compression, payload, limits.max_payload)?;
+    Ok((header, decode_meta(meta)?, payload))
 }
 
 const FLAG_COMPRESSION: u8 = 0b011;
@@ -233,14 +244,14 @@ fn compress(compression: Compression, payload: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn decompress(compression: Compression, payload: &[u8], limit: usize) -> Result<Vec<u8>> {
-    let decode = |e: std::io::Error| Error::Decode(e.to_string());
     match compression {
         Compression::None if payload.len() > limit => Err(Error::PayloadTooLarge { limit }),
         Compression::None => Ok(payload.to_vec()),
         Compression::Fast => read_limited(FrameDecoder::new(payload), limit),
         #[cfg(feature = "zstd")]
         Compression::Small => {
-            read_limited(zstd::Decoder::with_buffer(payload).map_err(decode)?, limit)
+            let decoder = zstd::Decoder::with_buffer(payload);
+            read_limited(decoder.map_err(|e| Error::Decode(e.to_string()))?, limit)
         }
     }
 }

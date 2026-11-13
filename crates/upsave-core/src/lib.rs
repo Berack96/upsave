@@ -3,6 +3,9 @@
 mod container;
 mod error;
 mod file;
+mod migrate;
+mod schema;
+mod value;
 
 pub use container::{
     CONTAINER_VERSION, Compression, DEFAULT_MAX_PAYLOAD, HEADER_LEN, Header, Limits, Loaded, MAGIC,
@@ -13,3 +16,9 @@ pub use file::{
     Source, backup_path, load_or_recover, load_or_recover_with, save_meta, write_atomic,
     write_with_backups,
 };
+pub use migrate::{
+    LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic, load_dynamic,
+    version_backup_path,
+};
+pub use schema::{Field, Schema, Type, TypeDef, Variant};
+pub use value::{Value, decode_value, decode_value_with, encode_value};
