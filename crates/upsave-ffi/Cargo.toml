@@ -1,0 +1,12 @@
+[package]
+name = "upsave-ffi"
+description = "C ABI of upsave, used by the C# bindings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
