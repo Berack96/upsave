@@ -452,3 +452,81 @@ fn the_memory_of_the_values_counts_against_the_limit() {
         Value::List(vec![Value::Bool(true); 1000])
     );
 }
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct GodotTypes {
+    v2: [f32; 2],
+    v3: [f32; 3],
+    v4: [f32; 4],
+    color: [f32; 4],
+    rect: [f32; 4],
+    rotation: [f32; 4],
+    id: String,
+}
+
+const GODOT_SCHEMA: &str = r#"{"root":{"ref":"G"},"types":{"G":{"struct":[
+    {"name":"v2","type":"vector2"},
+    {"name":"v3","type":"vector3"},
+    {"name":"v4","type":"vector4"},
+    {"name":"color","type":"color"},
+    {"name":"rect","type":"rect2"},
+    {"name":"rotation","type":"quaternion"},
+    {"name":"id","type":"string_name"}
+]}}}"#;
+
+fn floats(values: &[f32]) -> Value {
+    Value::List(values.iter().map(|&f| Value::Float(f as f64)).collect())
+}
+
+fn godot_value() -> Value {
+    Value::Struct(fields([
+        ("v2", floats(&[1.5, -2.0])),
+        ("v3", floats(&[0.0, 1.0, 2.0])),
+        ("v4", floats(&[1.0, 2.0, 3.0, 4.0])),
+        ("color", floats(&[1.0, 0.5, 0.25, 1.0])),
+        ("rect", floats(&[10.0, 20.0, 30.0, 40.0])),
+        ("rotation", floats(&[0.0, 0.0, 0.0, 1.0])),
+        ("id", Value::String("player".into())),
+    ]))
+}
+
+fn godot_rust() -> GodotTypes {
+    GodotTypes {
+        v2: [1.5, -2.0],
+        v3: [0.0, 1.0, 2.0],
+        v4: [1.0, 2.0, 3.0, 4.0],
+        color: [1.0, 0.5, 0.25, 1.0],
+        rect: [10.0, 20.0, 30.0, 40.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        id: "player".into(),
+    }
+}
+
+#[test]
+fn godot_types_are_fixed_lists_of_f32() {
+    let schema = Schema::from_json(GODOT_SCHEMA).unwrap();
+    let bytes = postcard::to_stdvec(&godot_rust()).unwrap();
+    assert_eq!(encode_value(&schema, &godot_value()).unwrap(), bytes);
+    assert_eq!(decode_value(&schema, &bytes).unwrap(), godot_value());
+}
+
+#[test]
+fn godot_types_need_their_number_of_components() {
+    let schema = Schema::from_json(GODOT_SCHEMA).unwrap();
+    for (field, wrong) in [
+        ("v2", floats(&[1.0])),
+        ("v2", floats(&[1.0, 2.0, 3.0])),
+        ("color", floats(&[1.0, 1.0, 1.0])),
+        ("rect", Value::String("x".into())),
+        ("v3", Value::List(vec![Value::String("x".into()); 3])),
+        ("id", Value::Int(1)),
+    ] {
+        let mut value = godot_value();
+        set(&mut value, field, wrong.clone());
+        let result = encode_value(&schema, &value);
+        assert!(
+            matches!(result, Err(Error::Encode(_))),
+            "{field} = {wrong:?}: {result:?}"
+        );
+    }
+}

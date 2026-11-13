@@ -110,6 +110,13 @@ fn every_primitive_has_its_name() {
         (Type::F32, "f32"),
         (Type::F64, "f64"),
         (Type::String, "string"),
+        (Type::Vector2, "vector2"),
+        (Type::Vector3, "vector3"),
+        (Type::Vector4, "vector4"),
+        (Type::Color, "color"),
+        (Type::Rect2, "rect2"),
+        (Type::Quaternion, "quaternion"),
+        (Type::StringName, "string_name"),
     ];
     for (ty, name) in names {
         let schema = Schema {
