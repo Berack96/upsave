@@ -39,5 +39,8 @@ func _init() -> void:
 
 func _clean(path: String) -> void:
 	DirAccess.make_dir_recursive_absolute(path)
+	for folder in DirAccess.get_directories_at(path):
+		_clean(path.path_join(folder))
+		DirAccess.remove_absolute(path.path_join(folder))
 	for file in DirAccess.get_files_at(path):
 		DirAccess.remove_absolute(path.path_join(file))
