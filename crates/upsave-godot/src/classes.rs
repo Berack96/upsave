@@ -67,6 +67,9 @@ pub struct UpsaveResult {
     /// The version the file was written with.
     #[var]
     version: i64,
+    /// With `load_or_recover`: the backup that was loaded, `0` for the file itself.
+    #[var]
+    backup: i64,
     /// With `ERR_DESTRUCTIVE_MIGRATION_BLOCKED`: `{"version", "name"}` of each blocked migration.
     #[var]
     destructive: VarArray,
@@ -223,6 +226,14 @@ impl Upsave {
             Err(e) => result.bind_mut().fail(&e),
         }
         result
+    }
+
+    /// `load`, but when the file is missing or corrupted, the most recent of its `backups` that
+    /// loads. A file that only needs a flag or a newer game is not replaced by a backup.
+    #[func]
+    fn load_or_recover(&self, path: GString, options: VarDictionary) -> Gd<UpsaveResult> {
+        let _ = (path, options);
+        todo!()
     }
 
     /// Reads only the metadata and the version of a file, without migrating it.
