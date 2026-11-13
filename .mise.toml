@@ -5,7 +5,7 @@
 min_version = "2026.10.9"
 
 [tools]
-# Examples: versions always pinned, so that local and CI use the same ones.
+# Versions always pinned, so that local and CI use the same ones.
 rust = { version = "1.99.1", components = "rustfmt,clippy" }
 # uv = "0.10.12"
 # node = "24.11.0"
@@ -28,7 +28,7 @@ run = [
     "echo '✅ Setup done. Add the setup steps of the project here (dependencies, .env, ...).'",
 ]
 
-# The tasks below are placeholders: the pre-commit hook and CI (.github/workflows/pr.yml) use them.
+# The pre-commit hook and CI use the tasks below.
 [tasks.lint]
 description = "Format the code and check it with the linters"
 run = [
