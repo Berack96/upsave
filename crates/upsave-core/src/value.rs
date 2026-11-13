@@ -18,7 +18,9 @@ pub enum Value {
     UInt(u64),
     /// `f32` and `f64`.
     Float(f64),
+    /// `string` and `string_name`.
     String(String),
+    /// `list`, and the Godot value types as their `Float` components.
     List(Vec<Value>),
     /// Encoded sorted by key, whatever the order here.
     Map(Vec<(Value, Value)>),
@@ -363,6 +365,13 @@ impl Reader<'_> {
                 let s = std::str::from_utf8(bytes).map_err(|_| Fail::new("invalid UTF-8"))?;
                 Value::String(s.to_owned())
             }
+            Type::Vector2
+            | Type::Vector3
+            | Type::Vector4
+            | Type::Color
+            | Type::Rect2
+            | Type::Quaternion
+            | Type::StringName => todo!(),
             Type::Option(inner) => match self.byte()? {
                 0 => {
                     self.spend(size_of::<Value>())?;
