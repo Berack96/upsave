@@ -1,5 +1,6 @@
 ## Headless commands for CI: `godot --headless --script res://addons/upsave/cli.gd -- check` exits
-## with 1 if the `SaveData` classes changed and no migration was generated for them.
+## with 1 if the `SaveData` classes changed and no migration was generated for them, or if there
+## are no migrations yet.
 extends SceneTree
 
 const Migrations := preload("res://addons/upsave/editor/migrations.gd")

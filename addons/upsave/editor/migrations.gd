@@ -1,5 +1,5 @@
 ## Schema of the `SaveData` classes, its diff from the latest snapshot and the generation of the
-## migrations in `upsave/migrations/`. Used by the editor panel, the `_build()` hook and `cli.gd`.
+## migrations in `upsave/migrations/`. Used by the editor panel, the build hook and the headless check.
 @tool
 extends RefCounted
 
@@ -54,6 +54,9 @@ static func state(dir: String, root: Script = null) -> Dictionary:
 	if index != null and not index.migrations.is_empty():
 		latest = index.migrations.back()
 	var result := {"version": 1 if latest == null else latest.version + 1, "diff": {}, "renames": []}
+	if index == null and FileAccess.file_exists(dir.path_join(INDEX)):
+		result["error"] = "%s does not load as SaveMigrations" % dir.path_join(INDEX)
+		return result
 	if root == null and latest != null:
 		var name: String = JSON.parse_string(latest.schema).get("root", {}).get("ref", "")
 		root = class_script(name)
@@ -105,12 +108,26 @@ static func generate(dir: String, name: String, root: Script, renames: Dictionar
 	var index := load_index(dir)
 	if index != null and current["diff"].is_empty():
 		return "the schema did not change"
+	for target in renames.values():
+		if renames.values().count(target) > 1:
+			return "%s is the new name of more than one field" % target
 	var folder := dir.path_join("%04d_%s" % [version, name])
 	if DirAccess.dir_exists_absolute(folder):
 		return "%s already exists" % folder
 	if DirAccess.make_dir_recursive_absolute(folder) != OK:
 		return "cannot create %s" % folder
-	var error := _write(folder.path_join("schema.json"), current["schema"])
+	var error := _add(dir, folder, version, name, root, renames, current["schema"], index)
+	# A half-written folder would block the next try.
+	if error != "":
+		for file in DirAccess.get_files_at(folder):
+			DirAccess.remove_absolute(folder.path_join(file))
+		DirAccess.remove_absolute(folder)
+	return error
+
+
+## Writes the files of the new migration in `folder` and adds it to `index`.
+static func _add(dir: String, folder: String, version: int, name: String, root: Script, renames: Dictionary, schema: String, index: SaveMigrations) -> String:
+	var error := _write(folder.path_join("schema.json"), schema)
 	if error != "":
 		return error
 	var migration := SaveMigration.new()
@@ -119,16 +136,19 @@ static func generate(dir: String, name: String, root: Script, renames: Dictionar
 	else:
 		var latest: SaveMigration = index.migrations.back()
 		var old: Dictionary = JSON.parse_string(latest.schema)
-		var diff := _diff_after_renames(latest.schema, current["schema"], renames)
-		var code := _migration(old, current["schema"], root, renames, diff)
+		var diff := _diff_after_renames(latest.schema, schema, renames)
+		var code := _migration(old, schema, root, renames, diff)
 		error = _write(folder.path_join("migration.gd"), code)
 		if error != "":
 			return error
-		migration = (ResourceLoader.load(folder.path_join("migration.gd"), "", ResourceLoader.CACHE_MODE_REPLACE) as Script).new()
+		var script := ResourceLoader.load(folder.path_join("migration.gd"), "", ResourceLoader.CACHE_MODE_REPLACE) as Script
+		if script == null or not script.can_instantiate():
+			return "the generated %s does not load" % folder.path_join("migration.gd")
+		migration = script.new()
 		migration.destructive = diff.get("destructive", false)
 	migration.version = version
 	migration.name = name
-	migration.schema = current["schema"]
+	migration.schema = schema
 	var migrations := index.migrations.duplicate()
 	migrations.append(migration)
 	index.migrations = migrations

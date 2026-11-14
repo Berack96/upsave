@@ -48,11 +48,11 @@ func refresh() -> void:
 	if _root.text != "":
 		root = Migrations.class_script(_root.text)
 	_state = Migrations.state(Migrations.DIR, root)
-	if _state.has("root"):
+	if _root.text != "" and root == null:
+		_state["error"] = "no class named %s" % _root.text
+	elif _state.has("root"):
 		_root.text = _state["root"].get_global_name()
 	var version: int = _state["version"]
-	if _root.text != "" and root == null and not _state.has("root"):
-		_state["error"] = "no class named %s" % _root.text
 	if _state.has("error"):
 		_status.text = _state["error"]
 	elif version == 1:
@@ -68,6 +68,9 @@ func refresh() -> void:
 
 
 func _on_generate_pressed() -> void:
+	refresh()
+	if _state.has("error"):
+		return
 	if _state["renames"].is_empty():
 		_write()
 		return

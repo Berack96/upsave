@@ -127,3 +127,22 @@ func test_the_diff_is_readable() -> void:
 	check("+ level: u8" in text, "added: %s" % text)
 	check("~ hp: i64 -> i32" in text, "changed: %s" % text)
 	done()
+
+
+func test_a_broken_index_is_an_error_and_is_not_replaced() -> void:
+	var file := FileAccess.open(dir.path_join("index.tres"), FileAccess.WRITE)
+	file.store_string("not a resource")
+	file.close()
+	check(Migrations.check(dir) != "", "check fails")
+	check(Migrations.generate(dir, "init", PLAYER, {}) != "", "generate fails")
+	check_eq(FileAccess.get_file_as_string(dir.path_join("index.tres")), "not a resource", "index kept")
+	check(not DirAccess.dir_exists_absolute(dir.path_join("0001_init")), "no folder left")
+	done()
+
+
+func test_two_fields_cannot_be_renamed_to_the_same_one() -> void:
+	write_index(snapshot("0003_drop_legacy").replace('"name":"hp"', '"name":"vitality"'))
+	var error := Migrations.generate(dir, "x", PLAYER, {"vitality": "hp", "legacy": "hp"})
+	check("hp" in error, "error: %s" % error)
+	check(not DirAccess.dir_exists_absolute(dir.path_join("0002_x")), "no folder left")
+	done()
