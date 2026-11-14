@@ -87,6 +87,18 @@ pub fn save_meta(path: impl AsRef<Path>, meta: &Meta) -> Result<()> {
     write_atomic(path, &bytes)
 }
 
+/// `save_meta` on a file encrypted with one of `keys`: the payload is encrypted again, by the
+/// current key.
+#[cfg(feature = "encrypt")]
+pub fn save_meta_encrypted(
+    path: impl AsRef<Path>,
+    meta: &Meta,
+    keys: &crate::KeyRing,
+) -> Result<()> {
+    let _ = (path.as_ref(), meta, keys);
+    todo!()
+}
+
 fn load<T: DeserializeOwned>(path: &Path, limits: &Limits) -> Result<Loaded<T>> {
     decode_with(&fs::read(path)?, limits)
 }

@@ -11,7 +11,11 @@ pub use container::{
     CONTAINER_VERSION, Compression, DEFAULT_MAX_PAYLOAD, Format, HEADER_LEN, Header, Limits,
     Loaded, MAGIC, Meta, decode, decode_with, encode, read_meta, replace_meta,
 };
+#[cfg(feature = "encrypt")]
+pub use container::{KeyRing, decode_encrypted, encode_encrypted, replace_meta_encrypted};
 pub use error::{Error, Result};
+#[cfg(feature = "encrypt")]
+pub use file::save_meta_encrypted;
 pub use file::{
     Source, backup_path, load_or_recover, load_or_recover_with, save_meta, write_atomic,
     write_with_backups,

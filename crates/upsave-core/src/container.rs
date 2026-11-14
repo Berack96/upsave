@@ -145,6 +145,63 @@ pub fn replace_meta(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
     assemble(&header, meta, payload)
 }
 
+/// Keys that encrypt payloads: the current one encrypts the files written, and each key decrypts
+/// the files whose `key_id` is its id.
+#[cfg(feature = "encrypt")]
+#[derive(Clone)]
+#[expect(dead_code)]
+pub struct KeyRing {
+    current: u8,
+    keys: BTreeMap<u8, [u8; 32]>,
+}
+
+#[cfg(feature = "encrypt")]
+impl KeyRing {
+    /// A ring whose key `id` encrypts the files written.
+    pub fn new(id: u8, key: [u8; 32]) -> KeyRing {
+        let _ = (id, key);
+        todo!()
+    }
+
+    /// Adds a key that only decrypts, so the files it encrypted can still be read.
+    pub fn old(self, id: u8, key: [u8; 32]) -> KeyRing {
+        let _ = (id, key);
+        todo!()
+    }
+}
+
+/// `encode` with the payload encrypted by the current key of `keys`, always in the binary
+/// container, whatever the format.
+#[cfg(feature = "encrypt")]
+pub fn encode_encrypted<T: Serialize>(
+    value: &T,
+    meta: &Meta,
+    header: &Header,
+    keys: &KeyRing,
+) -> Result<Vec<u8>> {
+    let _ = (value, meta, header, keys);
+    todo!()
+}
+
+/// `decode_with` that also reads the files encrypted with one of `keys`.
+#[cfg(feature = "encrypt")]
+pub fn decode_encrypted<T: DeserializeOwned>(
+    bytes: &[u8],
+    keys: &KeyRing,
+    limits: &Limits,
+) -> Result<Loaded<T>> {
+    let _ = (bytes, keys, limits);
+    todo!()
+}
+
+/// `replace_meta` on a container encrypted with one of `keys`: the payload is encrypted again,
+/// by the current key.
+#[cfg(feature = "encrypt")]
+pub fn replace_meta_encrypted(bytes: &[u8], meta: &Meta, keys: &KeyRing) -> Result<Vec<u8>> {
+    let _ = (bytes, meta, keys);
+    todo!()
+}
+
 /// Checks the integrity of a file without decoding its state.
 pub(crate) fn verify(bytes: &[u8]) -> Result<()> {
     if bytes.starts_with(&MAGIC) {
