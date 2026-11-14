@@ -1,0 +1,11 @@
+{"root":{"ref":"Player"},"types":{
+  "Player":{"struct":[
+    {"name":"name","type":"string"},
+    {"name":"hp","type":"i32"},
+    {"name":"pet","type":{"option":{"ref":"Pet"}}}
+  ]},
+  "Pet":{"enum":[
+    {"name":"None","fields":[]},
+    {"name":"Cat","fields":[{"name":"lives","type":"u8"}]}
+  ]}
+}}

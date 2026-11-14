@@ -1,0 +1,5 @@
+error: `#[upsave(...)]` goes on fields only
+ --> tests/ui/attribute.rs:4:1
+  |
+4 | #[upsave(renamed_from = "Hero")]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

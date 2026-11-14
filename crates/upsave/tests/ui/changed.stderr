@@ -1,0 +1,5 @@
+error: `Player` differs from the snapshot 0002_add_pet: schema changed, run `upsave makemigrations`
+ --> tests/ui/changed.rs:4:8
+  |
+4 | struct Player {
+  |        ^^^^^^

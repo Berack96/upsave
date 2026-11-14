@@ -6,3 +6,7 @@ reloadable = true
 [libraries]
 linux.debug.x86_64 = "res://addons/upsave/bin/libupsave_godot.so"
 linux.release.x86_64 = "res://addons/upsave/bin/libupsave_godot.so"
+windows.debug.x86_64 = "res://addons/upsave/bin/upsave_godot.dll"
+windows.release.x86_64 = "res://addons/upsave/bin/upsave_godot.dll"
+macos.debug = "res://addons/upsave/bin/libupsave_godot.dylib"
+macos.release = "res://addons/upsave/bin/libupsave_godot.dylib"

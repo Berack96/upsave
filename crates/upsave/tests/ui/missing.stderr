@@ -1,0 +1,5 @@
+error: `Enemy` is not in the snapshot 0002_add_pet: schema changed, run `upsave makemigrations`
+ --> tests/ui/missing.rs:4:8
+  |
+4 | struct Enemy {
+  |        ^^^^^
