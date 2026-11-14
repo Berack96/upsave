@@ -1,10 +1,11 @@
-//! Binary container v1: 58-byte header, metadata in clear, compressed payload.
+//! Container v1: 58-byte header, metadata in clear, compressed payload; or, for the text
+//! formats, a text document with the same fields.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 
 use lz4_flex::frame::{FrameDecoder, FrameEncoder};
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -69,13 +70,12 @@ pub struct Loaded<T> {
     pub value: T,
 }
 
-/// Serializes, compresses and wraps `value` in a container.
+/// Serializes, compresses and wraps `value` in a container, or in a text document.
 pub fn encode<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<Vec<u8>> {
-    if header.format != Format::Binary {
-        todo!()
+    if header.format.is_text() {
+        return encode_text(value, meta, header);
     }
-    let payload = postcard::to_stdvec(value).map_err(|e| Error::Encode(e.to_string()))?;
-    encode_payload(&payload, meta, header)
+    encode_payload(&serialize(header.format, value)?, meta, header)
 }
 
 /// Default of `Limits::max_payload`: 256 MiB.
@@ -99,8 +99,11 @@ impl Default for Limits {
 
 /// `decode` with the given limits instead of the default ones.
 pub fn decode_with<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loaded<T>> {
+    if !bytes.starts_with(&MAGIC) {
+        return decode_text(bytes, limits);
+    }
     let (header, meta, payload) = decode_payload(bytes, limits)?;
-    let value = postcard::from_bytes(&payload).map_err(|e| Error::Decode(e.to_string()))?;
+    let value = deserialize(header.format, &payload)?;
     Ok(Loaded {
         header,
         meta,
@@ -113,12 +116,19 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>> {
     decode_with(bytes, &Limits::default())
 }
 
-/// Reads header and metadata only, without reading the payload.
+/// Reads header and metadata only, without reading the payload. A text file is read whole.
 pub fn read_meta(mut reader: impl Read) -> Result<(Header, Meta)> {
     let mut head = Vec::with_capacity(HEADER_LEN);
     (&mut reader)
         .take(HEADER_LEN as u64)
         .read_to_end(&mut head)?;
+    if !head.starts_with(&MAGIC) {
+        reader
+            .take(DEFAULT_MAX_PAYLOAD as u64)
+            .read_to_end(&mut head)?;
+        let loaded = decode_text::<IgnoredAny>(&head, &Limits::default())?;
+        return Ok((loaded.header, loaded.meta));
+    }
     let (header, meta_len) = parse_header(&head)?;
     // Grows with the bytes actually read: a forged `meta_len` cannot make it allocate.
     let mut meta = Vec::new();
@@ -135,6 +145,15 @@ pub fn replace_meta(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
     assemble(&header, meta, payload)
 }
 
+/// Checks the integrity of a file without decoding its state.
+pub(crate) fn verify(bytes: &[u8]) -> Result<()> {
+    if bytes.starts_with(&MAGIC) {
+        split(bytes).map(drop)
+    } else {
+        decode_text::<IgnoredAny>(bytes, &Limits::default()).map(drop)
+    }
+}
+
 /// Compresses an already serialized payload and wraps it in a container.
 pub(crate) fn encode_payload(payload: &[u8], meta: &Meta, header: &Header) -> Result<Vec<u8>> {
     assemble(header, meta, &compress(header.compression, payload)?)
@@ -149,7 +168,191 @@ pub(crate) fn decode_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, M
 
 const FLAG_COMPRESSION: u8 = 0b011;
 const FLAG_ENCRYPTED: u8 = 0b100;
-const FORMAT_BINARY: u8 = 0;
+const LZ4_MAGIC: [u8; 4] = [0x04, 0x22, 0x4D, 0x18];
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+impl Format {
+    fn code(self) -> u8 {
+        match self {
+            Format::Binary => 0,
+            Format::Json => 1,
+            #[cfg(feature = "ron")]
+            Format::Ron => 2,
+            #[cfg(feature = "msgpack")]
+            Format::MessagePack => 3,
+            #[cfg(feature = "toml")]
+            Format::Toml => 4,
+        }
+    }
+
+    fn from_code(code: u8) -> Result<Self> {
+        match code {
+            0 => Ok(Format::Binary),
+            1 => Ok(Format::Json),
+            #[cfg(feature = "ron")]
+            2 => Ok(Format::Ron),
+            #[cfg(feature = "msgpack")]
+            3 => Ok(Format::MessagePack),
+            #[cfg(feature = "toml")]
+            4 => Ok(Format::Toml),
+            _ => Err(Error::UnsupportedContainer),
+        }
+    }
+
+    fn is_text(self) -> bool {
+        match self {
+            Format::Binary => false,
+            Format::Json => true,
+            #[cfg(feature = "ron")]
+            Format::Ron => true,
+            #[cfg(feature = "msgpack")]
+            Format::MessagePack => false,
+            #[cfg(feature = "toml")]
+            Format::Toml => true,
+        }
+    }
+}
+
+fn serialize<T: Serialize>(format: Format, value: &T) -> Result<Vec<u8>> {
+    let bytes = match format {
+        Format::Binary => postcard::to_stdvec(value).map_err(|e| e.to_string()),
+        Format::Json => serde_json::to_vec_pretty(value).map_err(|e| e.to_string()),
+        #[cfg(feature = "ron")]
+        Format::Ron => ron::ser::to_string_pretty(value, Default::default())
+            .map(String::into_bytes)
+            .map_err(|e| e.to_string()),
+        #[cfg(feature = "msgpack")]
+        Format::MessagePack => rmp_serde::to_vec_named(value).map_err(|e| e.to_string()),
+        #[cfg(feature = "toml")]
+        Format::Toml => toml::to_string(value)
+            .map(String::into_bytes)
+            .map_err(|e| e.to_string()),
+    };
+    bytes.map_err(Error::Encode)
+}
+
+fn deserialize<T: DeserializeOwned>(format: Format, bytes: &[u8]) -> Result<T> {
+    let value = match format {
+        Format::Binary => postcard::from_bytes(bytes).map_err(|e| e.to_string()),
+        Format::Json => serde_json::from_slice(bytes).map_err(|e| e.to_string()),
+        #[cfg(feature = "ron")]
+        Format::Ron => ron::de::from_bytes(bytes).map_err(|e| e.to_string()),
+        #[cfg(feature = "msgpack")]
+        Format::MessagePack => rmp_serde::from_slice(bytes).map_err(|e| e.to_string()),
+        #[cfg(feature = "toml")]
+        Format::Toml => toml::from_slice(bytes).map_err(|e| e.to_string()),
+    };
+    value.map_err(Error::Decode)
+}
+
+/// The `upsave` object at the top of a text document: the fields of the binary header.
+#[derive(Serialize, Deserialize)]
+struct TextHeader {
+    container_version: u8,
+    format: u8,
+    schema_version: u16,
+    schema_hash: String,
+    /// xxh3-64 of the canonical text of `meta` and `data`.
+    digest: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Document<T> {
+    upsave: TextHeader,
+    meta: Meta,
+    data: T,
+}
+
+fn encode_text<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<Vec<u8>> {
+    let mut doc = Document {
+        upsave: TextHeader {
+            container_version: CONTAINER_VERSION,
+            format: header.format.code(),
+            schema_version: header.schema_version,
+            schema_hash: header
+                .schema_hash
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+            digest: String::new(),
+        },
+        meta: meta.clone(),
+        data: value,
+    };
+    let (_, canonical) = canonical(header.format, &serialize(header.format, &doc)?)?;
+    doc.upsave.digest = format!("{:016x}", xxh3_64(&canonical));
+    compress(header.compression, &serialize(header.format, &doc)?)
+}
+
+/// Decompresses a text file if needed, verifies its digest and decodes it.
+fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loaded<T>> {
+    let compression = if bytes.starts_with(&LZ4_MAGIC) {
+        Compression::Fast
+    } else if bytes.starts_with(&ZSTD_MAGIC) {
+        Compression::from_code(2)?
+    } else {
+        Compression::None
+    };
+    let text = decompress(compression, bytes, limits.max_payload)?;
+    let format = match text.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'{') => Format::Json,
+        #[cfg(feature = "ron")]
+        Some(b'(') => Format::Ron,
+        #[cfg(feature = "toml")]
+        Some(b'[') => Format::Toml,
+        _ => return Err(Error::WrongMagic),
+    };
+    let (upsave, canonical) = canonical(format, &text)?;
+    if upsave.container_version != CONTAINER_VERSION || upsave.format != format.code() {
+        return Err(Error::UnsupportedContainer);
+    }
+    if upsave.digest != format!("{:016x}", xxh3_64(&canonical)) {
+        return Err(Error::DigestMismatch);
+    }
+    let schema_hash = parse_hash(&upsave.schema_hash).ok_or(Error::HeaderCorrupted)?;
+    let doc: Document<T> = deserialize(format, &text)?;
+    Ok(Loaded {
+        header: Header {
+            format,
+            compression,
+            schema_version: upsave.schema_version,
+            schema_hash,
+        },
+        meta: doc.meta,
+        value: doc.data,
+    })
+}
+
+/// The `upsave` object of a text document and the canonical text of the rest, which the digest
+/// covers: compact JSON with sorted keys, whatever the format.
+fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
+    let doc: Result<serde_json::Value> = match format {
+        // shortcut: RON read without its types drops struct and variant names, so the digest does
+        // not cover them; upgrade to a RON-aware canonical form if edits of names must be caught.
+        #[cfg(feature = "ron")]
+        Format::Ron => deserialize::<ron::Value>(format, text)
+            .and_then(|v| serde_json::to_value(v).map_err(|e| Error::Decode(e.to_string()))),
+        _ => deserialize(format, text),
+    };
+    let Ok(serde_json::Value::Object(mut doc)) = doc else {
+        return Err(Error::DigestMismatch);
+    };
+    let upsave = doc.remove("upsave").ok_or(Error::WrongMagic)?;
+    let upsave = serde_json::from_value(upsave).map_err(|_| Error::WrongMagic)?;
+    let canonical = serde_json::to_vec(&doc).map_err(|e| Error::Encode(e.to_string()))?;
+    Ok((upsave, canonical))
+}
+
+fn parse_hash(hex: &str) -> Option<[u8; 16]> {
+    let mut hash = [0; 16];
+    if hex.len() != 32 {
+        return None;
+    }
+    for (i, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(hash)
+}
 
 impl Compression {
     fn code(self) -> u8 {
@@ -181,7 +384,7 @@ fn assemble(header: &Header, meta: &Meta, payload: &[u8]) -> Result<Vec<u8>> {
     bytes.extend_from_slice(&MAGIC);
     bytes.push(CONTAINER_VERSION);
     bytes.push(header.compression.code());
-    bytes.push(FORMAT_BINARY);
+    bytes.push(header.format.code());
     bytes.push(0); // key_id: not encrypted
     bytes.extend_from_slice(&header.schema_version.to_le_bytes());
     bytes.extend_from_slice(&meta_len.to_le_bytes());
@@ -226,18 +429,16 @@ fn parse_header(bytes: &[u8]) -> Result<(Header, usize)> {
         return Err(Error::HeaderCorrupted);
     }
     let flags = bytes[5];
-    if bytes[4] != CONTAINER_VERSION
-        || flags & !(FLAG_COMPRESSION | FLAG_ENCRYPTED) != 0
-        || bytes[6] != FORMAT_BINARY
-    {
+    if bytes[4] != CONTAINER_VERSION || flags & !(FLAG_COMPRESSION | FLAG_ENCRYPTED) != 0 {
         return Err(Error::UnsupportedContainer);
     }
+    let format = Format::from_code(bytes[6])?;
     let compression = Compression::from_code(flags & FLAG_COMPRESSION)?;
     if flags & FLAG_ENCRYPTED != 0 {
         return Err(Error::DecryptFailed);
     }
     let header = Header {
-        format: Format::Binary,
+        format,
         compression,
         schema_version: u16::from_le_bytes(bytes[8..10].try_into().unwrap()),
         schema_hash: bytes[14..30].try_into().unwrap(),

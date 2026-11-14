@@ -136,6 +136,9 @@ pub fn decode_dynamic(
     options: &LoadOptions,
 ) -> Result<Loaded<Value>> {
     let (header, meta, payload) = decode_payload(bytes, &options.limits)?;
+    if header.format != Format::Binary {
+        return Err(Error::UnsupportedContainer);
+    }
     let value = migrations.upgrade(&header, &payload, options)?;
     Ok(Loaded {
         header,
