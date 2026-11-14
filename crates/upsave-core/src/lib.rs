@@ -26,8 +26,8 @@ pub use file::{
 pub use file::{load_or_recover_encrypted, save_meta_encrypted};
 pub use frozen::{Frozen, migrate_frozen, take_field};
 pub use migrate::{
-    LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic, load_dynamic,
-    version_backup_path,
+    FolderReport, LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic,
+    load_dynamic, migrate_folder, version_backup_path,
 };
 pub use saveable::{Registry, Rename, Saveable, decode_saveable, encode_saveable, load_saveable};
 pub use schema::{Field, Schema, Type, TypeDef, Variant};

@@ -1,5 +1,6 @@
 //! Chain of migrations on dynamic values, applied on load.
 
+use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -173,4 +174,80 @@ pub fn version_backup_path(path: impl AsRef<Path>, version: u16) -> PathBuf {
     let mut name = path.as_ref().as_os_str().to_owned();
     name.push(format!(".v{version}.bak"));
     PathBuf::from(name)
+}
+
+/// What `migrate_folder` did, or would do in a dry run, with each file of the folder.
+#[derive(Debug)]
+pub struct FolderReport {
+    pub latest: u16,
+    /// Saves of an older version, with the version they had.
+    pub migrated: Vec<(PathBuf, u16)>,
+    pub up_to_date: Vec<PathBuf>,
+    pub failed: Vec<(PathBuf, Error)>,
+}
+
+/// Brings every save in `dir` to the latest version with `load_dynamic`, rewriting it after the
+/// backup of its version; backups (`.bak…`) are skipped. A dry run only decodes and migrates in
+/// memory.
+pub fn migrate_folder(
+    dir: impl AsRef<Path>,
+    migrations: &Migrations,
+    options: &LoadOptions,
+    dry_run: bool,
+) -> Result<FolderReport> {
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        let backup = path
+            .extension()
+            .is_some_and(|e| e.to_string_lossy().starts_with("bak"));
+        if path.is_file() && !backup {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut report = FolderReport {
+        latest: migrations.latest(),
+        migrated: Vec::new(),
+        up_to_date: Vec::new(),
+        failed: Vec::new(),
+    };
+    let rewrite = LoadOptions {
+        rewrite: true,
+        ..*options
+    };
+    for path in paths {
+        let loaded = match dry_run {
+            true => fs::read(&path)
+                .map_err(Error::from)
+                .and_then(|bytes| decode_dynamic(&bytes, migrations, options)),
+            false => load_dynamic(&path, migrations, &rewrite),
+        };
+        match loaded {
+            Ok(l) if l.header.schema_version == report.latest => report.up_to_date.push(path),
+            Ok(l) => report.migrated.push((path, l.header.schema_version)),
+            Err(e) => report.failed.push((path, e)),
+        }
+    }
+    Ok(report)
+}
+
+impl fmt::Display for FolderReport {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for (path, version) in &self.migrated {
+            writeln!(
+                f,
+                "{}: version {version} -> {}",
+                path.display(),
+                self.latest
+            )?;
+        }
+        for path in &self.up_to_date {
+            writeln!(f, "{}: up to date", path.display())?;
+        }
+        for (path, error) in &self.failed {
+            writeln!(f, "{}: failed: {error}", path.display())?;
+        }
+        Ok(())
+    }
 }
