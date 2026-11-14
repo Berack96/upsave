@@ -22,8 +22,9 @@ func saved_file(node: Autosave) -> bool:
 
 
 func finish(node: Autosave) -> void:
-	node.queue_free()
+	# Freed now: a node left alive would save on the `tree_exiting` of the next tests.
 	node.get_parent().remove_child(node)
+	node.free()
 	done()
 
 
@@ -72,10 +73,10 @@ func test_no_interval_no_timer() -> void:
 	finish(node)
 
 
-func test_closing_the_game_saves() -> void:
+func test_quitting_the_game_saves() -> void:
 	var node := autosave()
-	node.notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
-	check(saved_file(node), "saved on close")
+	node.get_tree().root.tree_exiting.emit()
+	check(saved_file(node), "saved on quit")
 	finish(node)
 
 
@@ -91,7 +92,7 @@ func test_disabled_triggers_do_not_save() -> void:
 		a.on_quit = false
 		a.on_pause = false
 		a.on_scene_change = false)
-	node.notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)
+	node.get_tree().root.tree_exiting.emit()
 	node.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
 	var tree := node.get_tree()
 	if tree.has_signal("scene_changed"):
