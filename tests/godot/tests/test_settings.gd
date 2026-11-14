@@ -20,6 +20,8 @@ func changed() -> GameSettings:
 	settings.resolution = Vector2i(1920, 1080)
 	settings.recent = ["a", "b"] as Array[String]
 	settings.keys = {"jump": 32} as Dictionary[String, int]
+	settings.codes = {32: &"jump"} as Dictionary[int, StringName]
+	settings.actions = {&"jump": 32} as Dictionary[StringName, int]
 	return settings
 
 
@@ -32,6 +34,8 @@ func check_changed(settings: GameSettings, what: String) -> void:
 	check_eq(settings.resolution, Vector2i(1920, 1080), what + " resolution")
 	check_eq(settings.recent, ["a", "b"] as Array[String], what + " recent")
 	check_eq(settings.keys, {"jump": 32}, what + " keys")
+	check_eq(settings.codes, {32: &"jump"}, what + " int keys")
+	check_eq(settings.actions, {&"jump": 32}, what + " StringName keys")
 
 
 func check_defaults(settings: Object, what: String) -> void:

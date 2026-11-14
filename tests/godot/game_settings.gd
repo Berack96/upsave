@@ -8,3 +8,5 @@ extends SaveData
 @export var resolution: Vector2i = Vector2i(1280, 720)
 @export var recent: Array[String] = []
 @export var keys: Dictionary[String, int] = {}
+@export var codes: Dictionary[int, StringName] = {}
+@export var actions: Dictionary[StringName, int] = {}

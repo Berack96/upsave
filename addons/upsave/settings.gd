@@ -68,8 +68,9 @@ static func _assign(settings: Object, property: String, value: Variant) -> void:
 				return
 			var entries: Dictionary = current.duplicate()
 			entries.clear()
+			var key_type: int = current.get_typed_key_builtin()
 			for key in value:
-				var k = _fit(key, current.get_typed_key_builtin())
+				var k = _fit(_key(key, key_type), key_type)
 				var v = _fit(value[key], current.get_typed_value_builtin())
 				if k == null or v == null:
 					return
@@ -79,6 +80,15 @@ static func _assign(settings: Object, property: String, value: Variant) -> void:
 			value = _fit(value, typeof(current))
 			if value != null:
 				settings.set(property, value)
+
+
+## A JSON object key, always a string, as a key of `type`.
+static func _key(key: String, type: int) -> Variant:
+	if type == TYPE_INT and key.is_valid_int():
+		return key.to_int()
+	if type == TYPE_STRING_NAME:
+		return StringName(key)
+	return key
 
 
 ## `value` as JSON: plain for the types JSON has, tagged by Godot for the others (never objects).
@@ -105,7 +115,8 @@ static func _fit(value: Variant, type: int) -> Variant:
 		return int(value)
 	if type == TYPE_FLOAT and value is int:
 		return float(value)
-	if value is Dictionary and value.has("type"):
+	# Godot writes its other types as `{"type", ...}` or as a prefixed string like `"sn:name"`.
+	if (value is Dictionary and value.has("type")) or value is String:
 		var native: Variant = JSON.to_native(value)
 		if typeof(native) == type:
 			return native
