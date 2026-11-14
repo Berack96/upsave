@@ -95,6 +95,7 @@ fn header(version: u16, schema: &Schema) -> Header {
         compression: Compression::Fast,
         schema_version: version,
         schema_hash: schema.hash(),
+        ..Header::default()
     }
 }
 

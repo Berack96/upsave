@@ -44,6 +44,7 @@ fn header(compression: Compression) -> Header {
         compression,
         schema_version: 0x0203,
         schema_hash: core::array::from_fn(|i| i as u8 + 0xA0),
+        ..Header::default()
     }
 }
 

@@ -8,8 +8,8 @@ mod schema;
 mod value;
 
 pub use container::{
-    CONTAINER_VERSION, Compression, DEFAULT_MAX_PAYLOAD, HEADER_LEN, Header, Limits, Loaded, MAGIC,
-    Meta, decode, decode_with, encode, read_meta, replace_meta,
+    CONTAINER_VERSION, Compression, DEFAULT_MAX_PAYLOAD, Format, HEADER_LEN, Header, Limits,
+    Loaded, MAGIC, Meta, decode, decode_with, encode, read_meta, replace_meta,
 };
 pub use error::{Error, Result};
 pub use file::{

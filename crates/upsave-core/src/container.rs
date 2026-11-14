@@ -26,9 +26,25 @@ pub enum Compression {
     Small,
 }
 
+/// Serialization of the state. Unless encrypted, a JSON, RON or TOML file is a text document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Format {
+    /// `postcard`: compact, the default.
+    #[default]
+    Binary,
+    Json,
+    #[cfg(feature = "ron")]
+    Ron,
+    #[cfg(feature = "msgpack")]
+    MessagePack,
+    #[cfg(feature = "toml")]
+    Toml,
+}
+
 /// Fields of the header chosen by the writer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Header {
+    pub format: Format,
     pub compression: Compression,
     pub schema_version: u16,
     pub schema_hash: [u8; 16],
@@ -55,6 +71,9 @@ pub struct Loaded<T> {
 
 /// Serializes, compresses and wraps `value` in a container.
 pub fn encode<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<Vec<u8>> {
+    if header.format != Format::Binary {
+        todo!()
+    }
     let payload = postcard::to_stdvec(value).map_err(|e| Error::Encode(e.to_string()))?;
     encode_payload(&payload, meta, header)
 }
@@ -218,6 +237,7 @@ fn parse_header(bytes: &[u8]) -> Result<(Header, usize)> {
         return Err(Error::DecryptFailed);
     }
     let header = Header {
+        format: Format::Binary,
         compression,
         schema_version: u16::from_le_bytes(bytes[8..10].try_into().unwrap()),
         schema_hash: bytes[14..30].try_into().unwrap(),
