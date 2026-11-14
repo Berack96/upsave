@@ -169,7 +169,8 @@ impl KeyRing {
         }
     }
 
-    /// Adds a key that only decrypts, so the files it encrypted can still be read.
+    /// Adds a key that only decrypts, so the files it encrypted can still be read. An id already
+    /// in the ring keeps its key.
     pub fn old(mut self, id: u8, key: [u8; 32]) -> KeyRing {
         self.keys.entry(id).or_insert(key);
         self
@@ -215,9 +216,13 @@ pub fn decode_encrypted<T: DeserializeOwned>(
 }
 
 /// `replace_meta` on a container encrypted with one of `keys`: the payload is encrypted again,
-/// by the current key.
+/// by the current key. A container not encrypted gives `DecryptFailed`.
 #[cfg(feature = "encrypt")]
 pub fn replace_meta_encrypted(bytes: &[u8], meta: &Meta, keys: &KeyRing) -> Result<Vec<u8>> {
+    parse_header(bytes)?;
+    if bytes[5] & FLAG_ENCRYPTED == 0 {
+        return Err(Error::DecryptFailed);
+    }
     let (header, _, payload) = open(bytes, keys)?;
     seal(&header, meta, &payload, keys)
 }

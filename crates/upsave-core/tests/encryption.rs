@@ -5,8 +5,8 @@ use std::fs;
 use serde::{Deserialize, Serialize};
 use upsave_core::{
     Compression, Error, Format, Header, KeyRing, Limits, Meta, backup_path, decode,
-    decode_encrypted, encode, encode_encrypted, read_meta, replace_meta, save_meta_encrypted,
-    write_with_backups,
+    decode_encrypted, encode, encode_encrypted, read_meta, replace_meta, replace_meta_encrypted,
+    save_meta_encrypted, write_with_backups,
 };
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -148,6 +148,13 @@ fn file_of_an_old_key_loads_and_is_saved_with_the_new_one() {
         state()
     );
     assert!(matches!(load(&saved, &keys()), Err(Error::DecryptFailed)));
+}
+
+#[test]
+fn replace_meta_encrypted_rejects_a_file_not_encrypted() {
+    let bytes = encode(&state(), &meta(), &Header::default()).unwrap();
+    let result = replace_meta_encrypted(&bytes, &meta(), &keys());
+    assert!(matches!(result, Err(Error::DecryptFailed)), "{result:?}");
 }
 
 #[test]
