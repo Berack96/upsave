@@ -11,3 +11,6 @@ repository.workspace = true
 upsave-core = { version = "0.0.0", path = "../upsave-core" }
 upsave-derive = { version = "0.0.0", path = "../upsave-derive" }
 
+[dev-dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+trybuild = "1.0.122"
