@@ -9,3 +9,9 @@ repository.workspace = true
 
 [lib]
 proc-macro = true
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = "3.0.10"
+upsave-core = { version = "0.0.0", path = "../upsave-core" }

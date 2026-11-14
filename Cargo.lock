@@ -532,6 +532,10 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 [[package]]
 name = "upsave"
 version = "0.0.0"
+dependencies = [
+ "upsave-core",
+ "upsave-derive",
+]
 
 [[package]]
 name = "upsave-cli"
@@ -556,6 +560,12 @@ dependencies = [
 [[package]]
 name = "upsave-derive"
 version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+ "upsave-core",
+]
 
 [[package]]
 name = "upsave-ffi"
