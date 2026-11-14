@@ -1,0 +1,10 @@
+; Demo of the upsave addon. Copy addons/upsave of the repository (with its built library) into this
+; project to run it.
+
+config_version=5
+
+[application]
+
+config/name="upsave demo"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.4")

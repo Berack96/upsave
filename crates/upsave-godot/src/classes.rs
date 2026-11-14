@@ -11,7 +11,7 @@ use godot::classes::{Object, ProjectSettings};
 use godot::prelude::*;
 use upsave_core::{
     Compression, Error, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations, Schema, Value,
-    encode_dynamic, load_dynamic, write_with_backups,
+    backup_path, decode_dynamic, encode_dynamic, load_dynamic, write_with_backups,
 };
 
 use crate::convert::{to_objects, to_value, to_variant};
@@ -67,6 +67,9 @@ pub struct UpsaveResult {
     /// The version the file was written with.
     #[var]
     version: i64,
+    /// With `load_or_recover`: the backup that was loaded, `0` for the file itself.
+    #[var]
+    backup: i64,
     /// With `ERR_DESTRUCTIVE_MIGRATION_BLOCKED`: `{"version", "name"}` of each blocked migration.
     #[var]
     destructive: VarArray,
@@ -186,6 +189,11 @@ impl Upsave {
     /// `options`: `allow_destructive` and `rewrite`, both `false` if missing.
     #[func]
     fn load(&self, path: GString, options: VarDictionary) -> Gd<UpsaveResult> {
+        self.load_path(&path, &options, true)
+    }
+
+    /// Without `write`, nothing is written: no backup of the version, no rewrite.
+    fn load_path(&self, path: &GString, options: &VarDictionary, write: bool) -> Gd<UpsaveResult> {
         let flag = |key: &str| options.get(key).is_some_and(|v| v.booleanize());
         let loaded = (|| {
             let chain = self.chain()?;
@@ -201,7 +209,10 @@ impl Upsave {
                     })?,
                 },
             };
-            let loaded = load_dynamic(globalize(&path), &chain, &options)?;
+            let loaded = match write {
+                true => load_dynamic(globalize(path), &chain, &options)?,
+                false => decode_dynamic(&std::fs::read(globalize(path))?, &chain, &options)?,
+            };
             let schema = chain
                 .schema(chain.latest())
                 .expect("a chain has its latest version");
@@ -221,6 +232,37 @@ impl Upsave {
                 r.version = loaded.header.schema_version as i64;
             }
             Err(e) => result.bind_mut().fail(&e),
+        }
+        result
+    }
+
+    /// `load`, but when the file is missing or corrupted, the most recent of its `backups` that
+    /// loads, without `rewrite`. A file that only needs a flag or a newer game is not replaced
+    /// by a backup.
+    #[func]
+    fn load_or_recover(&self, path: GString, options: VarDictionary) -> Gd<UpsaveResult> {
+        let result = self.load_path(&path, &options, true);
+        let error = result.bind().error;
+        let damaged = [
+            Self::ERR_IO,
+            Self::ERR_WRONG_MAGIC,
+            Self::ERR_HEADER_CORRUPTED,
+            Self::ERR_DIGEST_MISMATCH,
+        ];
+        // A write that fails after a good read (version backup, rewrite) does not damage the file.
+        if damaged.contains(&error)
+            && damaged.contains(&self.load_path(&path, &options, false).bind().error)
+        {
+            // A backup is only read: it stays as it was, for the next recovery.
+            for n in 1..=u32::try_from(self.backups).unwrap_or(0) {
+                let backup = backup_path(path.to_string(), n);
+                let mut recovered =
+                    self.load_path(&backup.to_string_lossy().as_ref().into(), &options, false);
+                if recovered.bind().error == Self::OK {
+                    recovered.bind_mut().backup = n as i64;
+                    return recovered;
+                }
+            }
         }
         result
     }

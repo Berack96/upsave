@@ -47,7 +47,7 @@ description = "Run the tests"
 run = ["cargo test --workspace --all-features", "mise run test:godot"]
 
 [tasks."test:godot"]
-description = "Build the addon and run the GDScript tests in headless Godot (Linux)"
+description = "Build the addon, run the GDScript tests and the check of the demo in headless Godot (Linux)"
 run = [
     "cargo build -p upsave-godot",
     "mkdir -p addons/upsave/bin && cp target/debug/libupsave_godot.so addons/upsave/bin/",
@@ -56,4 +56,8 @@ run = [
     "mkdir -p tests/godot/.godot && echo res://addons/upsave/upsave.gdextension > tests/godot/.godot/extension_list.cfg",
     "godot --headless --path tests/godot --import",
     "godot --headless --path tests/godot -s res://run_tests.gd",
+    "rm -rf examples/godot-demo/addons && mkdir -p examples/godot-demo/addons && cp -r addons/upsave examples/godot-demo/addons/",
+    "mkdir -p examples/godot-demo/.godot && echo res://addons/upsave/upsave.gdextension > examples/godot-demo/.godot/extension_list.cfg",
+    "godot --headless --path examples/godot-demo --import",
+    "godot --headless --path examples/godot-demo -s res://check.gd",
 ]

@@ -1,0 +1,29 @@
+[gd_resource type="SaveMigrations" format=3]
+
+[ext_resource type="Script" path="res://upsave/migrations/0002_add_inventory/migration.gd" id="1_wu3dp"]
+
+[sub_resource type="SaveMigration" id="SaveMigration_uh5uy"]
+version = 1
+name = "init"
+schema = "{\"root\":{\"ref\":\"GameData\"},\"types\":{\"GameData\":{\"struct\":[
+  {\"name\":\"name\",\"type\":\"string\"},
+  {\"name\":\"level\",\"type\":\"i64\"},
+  {\"name\":\"gold\",\"type\":\"i64\"}
+]}}}
+"
+
+[sub_resource type="SaveMigration" id="SaveMigration_kjydi"]
+version = 2
+name = "add_inventory"
+schema = "{\"root\":{\"ref\":\"GameData\"},\"types\":{\"GameData\":{\"struct\":[
+  {\"name\":\"name\",\"type\":\"string\"},
+  {\"name\":\"level\",\"type\":\"i64\"},
+  {\"name\":\"gold\",\"type\":\"i64\"},
+  {\"name\":\"inventory\",\"type\":{\"list\":\"string\"}},
+  {\"name\":\"position\",\"type\":\"vector2\"}
+]}}}
+"
+script = ExtResource("1_wu3dp")
+
+[resource]
+migrations = Array[SaveMigration]([SubResource("SaveMigration_uh5uy"), SubResource("SaveMigration_kjydi")])
