@@ -60,4 +60,5 @@ run = [
     "mkdir -p examples/godot-demo/.godot && echo res://addons/upsave/upsave.gdextension > examples/godot-demo/.godot/extension_list.cfg",
     "godot --headless --path examples/godot-demo --import",
     "godot --headless --path examples/godot-demo -s res://check.gd",
+    "godot --headless --path examples/godot-demo -s res://addons/upsave/cli.gd -- check",
 ]
