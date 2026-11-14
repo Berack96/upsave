@@ -6,7 +6,10 @@ use std::path::Path;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::{Compression, LoadOptions, Loaded, Meta, Migrations, Result, Schema, Type, TypeDef};
+use crate::{
+    Compression, Error, Header, LoadOptions, Loaded, Meta, Migrations, Result, Schema, Type,
+    TypeDef, Value, decode_dynamic, encode, encode_value, load_dynamic,
+};
 
 /// A Rust type that describes its schema: implemented by `#[derive(Saveable)]` for structs and
 /// enums, and here for the primitives, `String`, `Vec`, `Option` and `BTreeMap`.
@@ -16,12 +19,19 @@ pub trait Saveable {
 
     /// The schema with `Self` as the root.
     fn schema() -> Schema {
-        todo!()
+        let mut registry = Registry::default();
+        let root = Self::describe(&mut registry);
+        Schema {
+            root,
+            types: registry.types,
+        }
     }
 
     /// The renames declared with `#[upsave(renamed_from = "…")]`, nested types included.
     fn renames() -> Vec<Rename> {
-        todo!()
+        let mut registry = Registry::default();
+        Self::describe(&mut registry);
+        registry.renames
     }
 }
 
@@ -48,8 +58,13 @@ pub fn encode_saveable<T: Saveable + Serialize>(
     compression: Compression,
     migrations: &Migrations,
 ) -> Result<Vec<u8>> {
-    let _ = (value, meta, compression, migrations);
-    todo!()
+    let schema = registered::<T>(migrations)?;
+    let header = Header {
+        compression,
+        schema_version: migrations.latest(),
+        schema_hash: schema.hash(),
+    };
+    encode(value, meta, &header)
 }
 
 /// `decode_dynamic` into `T`, which must have the schema of the latest version of `migrations`.
@@ -58,8 +73,8 @@ pub fn decode_saveable<T: Saveable + DeserializeOwned>(
     migrations: &Migrations,
     options: &LoadOptions,
 ) -> Result<Loaded<T>> {
-    let _ = (bytes, migrations, options);
-    todo!()
+    let schema = registered::<T>(migrations)?;
+    typed(decode_dynamic(bytes, migrations, options)?, schema)
 }
 
 /// `load_dynamic` into `T`, which must have the schema of the latest version of `migrations`.
@@ -68,15 +83,39 @@ pub fn load_saveable<T: Saveable + DeserializeOwned>(
     migrations: &Migrations,
     options: &LoadOptions,
 ) -> Result<Loaded<T>> {
-    let _ = (path, migrations, options);
-    todo!()
+    let schema = registered::<T>(migrations)?;
+    typed(load_dynamic(path, migrations, options)?, schema)
+}
+
+/// The latest snapshot of `migrations`, which must be the schema of `T`.
+fn registered<T: Saveable>(migrations: &Migrations) -> Result<&Schema> {
+    let schema = migrations
+        .schema(migrations.latest())
+        .expect("a chain has its latest version");
+    if schema.hash() != T::schema().hash() {
+        return Err(Error::SchemaMismatch);
+    }
+    Ok(schema)
+}
+
+/// Converts a value of `schema` into `T`.
+// shortcut: goes through `Value` even for a file already at the latest version; decode with
+// postcard directly if load time matters.
+fn typed<T: DeserializeOwned>(loaded: Loaded<Value>, schema: &Schema) -> Result<Loaded<T>> {
+    let payload = encode_value(schema, &loaded.value)?;
+    let value = postcard::from_bytes(&payload).map_err(|e| Error::Decode(e.to_string()))?;
+    Ok(Loaded {
+        header: loaded.header,
+        meta: loaded.meta,
+        value,
+    })
 }
 
 macro_rules! primitive {
     ($($rust:ty => $ty:ident),*) => {$(
         impl Saveable for $rust {
             fn describe(_: &mut Registry) -> Type {
-                todo!()
+                Type::$ty
             }
         }
     )*};
@@ -88,19 +127,20 @@ primitive!(
 );
 
 impl<T: Saveable> Saveable for Option<T> {
-    fn describe(_: &mut Registry) -> Type {
-        todo!()
+    fn describe(registry: &mut Registry) -> Type {
+        Type::Option(Box::new(T::describe(registry)))
     }
 }
 
 impl<T: Saveable> Saveable for Vec<T> {
-    fn describe(_: &mut Registry) -> Type {
-        todo!()
+    fn describe(registry: &mut Registry) -> Type {
+        Type::List(Box::new(T::describe(registry)))
     }
 }
 
 impl<K: Saveable, V: Saveable> Saveable for BTreeMap<K, V> {
-    fn describe(_: &mut Registry) -> Type {
-        todo!()
+    fn describe(registry: &mut Registry) -> Type {
+        let key = K::describe(registry);
+        Type::Map(Box::new(key), Box::new(V::describe(registry)))
     }
 }
