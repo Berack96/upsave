@@ -249,7 +249,10 @@ impl Upsave {
             Self::ERR_HEADER_CORRUPTED,
             Self::ERR_DIGEST_MISMATCH,
         ];
-        if damaged.contains(&error) {
+        // A write that fails after a good read (version backup, rewrite) does not damage the file.
+        if damaged.contains(&error)
+            && damaged.contains(&self.load_path(&path, &options, false).bind().error)
+        {
             // A backup is only read: it stays as it was, for the next recovery.
             for n in 1..=u32::try_from(self.backups).unwrap_or(0) {
                 let backup = backup_path(path.to_string(), n);

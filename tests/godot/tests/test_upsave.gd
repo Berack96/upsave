@@ -385,3 +385,19 @@ func test_load_or_recover_does_not_rewrite_a_backup() -> void:
 	check_eq(FileAccess.get_file_as_bytes(path() + ".bak1"), bak1, "the backup is untouched")
 	check(not FileAccess.file_exists(path() + ".bak1.v1.bak"), "no backup of the backup")
 	done()
+
+
+func test_load_or_recover_does_not_roll_back_a_file_it_cannot_back_up() -> void:
+	var upsave := kit(1)
+	upsave.backups = 2
+	var old := OldPlayer.new()
+	old.name = "Ada"
+	upsave.save(path(), old, {})
+	upsave.save(path(), old, {})
+	# A folder in place of the version backup makes its write fail.
+	DirAccess.make_dir_recursive_absolute(path() + ".v1.bak")
+	var result := kit().load_or_recover(path(), {"allow_destructive": true})
+	check_eq(result.error, Upsave.ERR_IO, "error of the write")
+	check_eq(result.backup, 0, "not from a backup")
+	check(result.data == null, "no data from a backup")
+	done()
