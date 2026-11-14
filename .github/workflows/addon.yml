@@ -1,0 +1,53 @@
+# Addon zip: `upsave-godot` built for each platform, packed with `addons/upsave/` as an artifact of the run.
+name: Addon
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Version in the name of the zip
+        type: string
+        required: true
+  # On the PRs that change the build, drafts included.
+  pull_request:
+    paths:
+      - .github/workflows/addon.yml
+      - addons/upsave/upsave.gdextension
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            runs-on: ubuntu-latest
+            lib: libupsave_godot.so
+          - os: windows
+            runs-on: windows-latest
+            lib: upsave_godot.dll
+          - os: macos
+            runs-on: macos-latest
+            lib: libupsave_godot.dylib
+    permissions:
+      contents: read
+    uses: Berack96/workflows/.github/workflows/test.yml@v1.0.0
+    with:
+      runs-on: ${{ matrix.runs-on }}
+      run: echo "build of ${{ matrix.lib }} not implemented"
+
+  package:
+    name: Package
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      ZIP: upsave-addon-${{ inputs.tag || 'pr' }}.zip
+    steps:
+      - run: echo "$ZIP not implemented"
