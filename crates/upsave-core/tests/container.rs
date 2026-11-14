@@ -293,7 +293,7 @@ fn unknown_container_version_is_unsupported() {
 #[test]
 fn unknown_format_is_unsupported() {
     let mut bytes = file(Compression::Fast);
-    bytes[6] = 1;
+    bytes[6] = 5;
     fix_crc(&mut bytes);
     assert!(matches!(
         decode::<State>(&bytes),
