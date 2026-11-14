@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use godot::classes::{Object, ProjectSettings};
+use godot::classes::{Json, Object, ProjectSettings};
 use godot::prelude::*;
 use upsave_core::{
     Compression, Error, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations, Schema, Value,
@@ -73,6 +73,9 @@ pub struct UpsaveResult {
     /// With `ERR_DESTRUCTIVE_MIGRATION_BLOCKED`: `{"version", "name"}` of each blocked migration.
     #[var]
     destructive: VarArray,
+    /// With `schema_diff`: the differences from the latest snapshot, empty if there are none or on error.
+    #[var]
+    diff: VarDictionary,
     base: Base<RefCounted>,
 }
 
@@ -279,6 +282,32 @@ impl Upsave {
                 let mut r = result.bind_mut();
                 r.meta = meta_to(&meta);
                 r.version = header.schema_version as i64;
+            }
+            Err(e) => result.bind_mut().fail(&e),
+        }
+        result
+    }
+
+    /// Compares the latest snapshot of `migrations` with `schema`, the `schema.json` of the
+    /// current data. The diff has `destructive`, `root`, `types_added`, `types_removed` and
+    /// `types`: per type, `{"struct": fields}` or `{"enum": {added, removed, changed, reordered}}`,
+    /// where fields are `{added, removed, changed, reordered, renames}` and a changed type is
+    /// `{old, new, compatible}`. Types are written as in `schema.json`.
+    #[func]
+    fn schema_diff(&self, schema: GString) -> Gd<UpsaveResult> {
+        let diff = (|| {
+            let chain = self.chain()?;
+            let latest = chain
+                .schema(chain.latest())
+                .expect("a chain has its latest version");
+            Ok(latest.diff(&Schema::from_json(&schema.to_string())?))
+        })();
+        let mut result = UpsaveResult::new_gd();
+        match diff {
+            Ok(diff) if diff.is_empty() => {}
+            Ok(diff) => {
+                let json = serde_json::to_string(&diff).expect("a diff always serializes");
+                result.bind_mut().diff = Json::parse_string(&json).to();
             }
             Err(e) => result.bind_mut().fail(&e),
         }
