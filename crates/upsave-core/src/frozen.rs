@@ -12,7 +12,8 @@ pub trait Frozen: Sized {
     fn into_value(self) -> Value;
 }
 
-/// A migration written on frozen types: `old`, of version `N - 1`, into the value of version `N`.
+/// The step of a chain that converts the value of version `N - 1` into the one of version `N`
+/// with `migrate`, written on frozen types.
 pub fn migrate_frozen<A: Frozen + 'static, B: Frozen + 'static>(migrate: fn(A) -> B) -> MigrateFn {
     Box::new(move |value| Ok(migrate(A::from_value(value)?).into_value()))
 }

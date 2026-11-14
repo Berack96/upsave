@@ -131,7 +131,8 @@ fn frozen_shape(path: Tokens, fields: &syn::Fields) -> (Tokens, Tokens, Tokens) 
 /// `include_migrations!("upsave/migrations")` gives a `Result<Migrations>`.
 ///
 /// Each `NNNN_name` folder has its `schema.json` and, after the first, a `migration.rs` with
-/// `pub const DESTRUCTIVE: bool` and `pub fn migrate(old: <frozen type of N - 1>) -> <of N>`.
+/// `pub const DESTRUCTIVE: bool` and `pub fn migrate(old: <frozen type of N - 1>) -> <of N>`,
+/// in that single file.
 #[proc_macro]
 pub fn include_migrations(input: TokenStream) -> TokenStream {
     let dir = parse_macro_input!(input as LitStr);
@@ -144,6 +145,8 @@ fn expand_migrations(dir: &LitStr) -> syn::Result<Tokens> {
     let error = |message: String| syn::Error::new_spanned(dir, message);
     let root = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| error(e.to_string()))?;
     let path = Path::new(&root).join(dir.value());
+    // shortcut: only the files of the existing folders are tracked, so a new folder is noticed at
+    // the next recompile; the `build.rs` of `upsave init` reruns on new folders.
     let mut folders: Vec<PathBuf> = fs::read_dir(&path)
         .map_err(|e| error(format!("{}: {e}", path.display())))?
         .filter_map(|entry| Some(entry.ok()?.path()))
