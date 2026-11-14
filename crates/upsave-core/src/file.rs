@@ -95,8 +95,9 @@ pub fn save_meta_encrypted(
     meta: &Meta,
     keys: &crate::KeyRing,
 ) -> Result<()> {
-    let _ = (path.as_ref(), meta, keys);
-    todo!()
+    let path = path.as_ref();
+    let bytes = crate::replace_meta_encrypted(&fs::read(path)?, meta, keys)?;
+    write_atomic(path, &bytes)
 }
 
 fn load<T: DeserializeOwned>(path: &Path, limits: &Limits) -> Result<Loaded<T>> {

@@ -9,6 +9,11 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use xxhash_rust::xxh3::xxh3_64;
 
+#[cfg(feature = "encrypt")]
+use chacha20poly1305::aead::{Aead, Generate, Payload};
+#[cfg(feature = "encrypt")]
+use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
+
 use crate::{Error, Result};
 
 pub const MAGIC: [u8; 4] = *b"UPSV";
@@ -149,7 +154,6 @@ pub fn replace_meta(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
 /// the files whose `key_id` is its id.
 #[cfg(feature = "encrypt")]
 #[derive(Clone)]
-#[expect(dead_code)]
 pub struct KeyRing {
     current: u8,
     keys: BTreeMap<u8, [u8; 32]>,
@@ -159,14 +163,21 @@ pub struct KeyRing {
 impl KeyRing {
     /// A ring whose key `id` encrypts the files written.
     pub fn new(id: u8, key: [u8; 32]) -> KeyRing {
-        let _ = (id, key);
-        todo!()
+        KeyRing {
+            current: id,
+            keys: [(id, key)].into(),
+        }
     }
 
     /// Adds a key that only decrypts, so the files it encrypted can still be read.
-    pub fn old(self, id: u8, key: [u8; 32]) -> KeyRing {
-        let _ = (id, key);
-        todo!()
+    pub fn old(mut self, id: u8, key: [u8; 32]) -> KeyRing {
+        self.keys.entry(id).or_insert(key);
+        self
+    }
+
+    fn cipher(&self, id: u8) -> Result<XChaCha20Poly1305> {
+        let key = self.keys.get(&id).ok_or(Error::DecryptFailed)?;
+        Ok(XChaCha20Poly1305::new(&Key::from(*key)))
     }
 }
 
@@ -179,8 +190,8 @@ pub fn encode_encrypted<T: Serialize>(
     header: &Header,
     keys: &KeyRing,
 ) -> Result<Vec<u8>> {
-    let _ = (value, meta, header, keys);
-    todo!()
+    let payload = compress(header.compression, &serialize(header.format, value)?)?;
+    seal(header, meta, &payload, keys)
 }
 
 /// `decode_with` that also reads the files encrypted with one of `keys`.
@@ -190,22 +201,83 @@ pub fn decode_encrypted<T: DeserializeOwned>(
     keys: &KeyRing,
     limits: &Limits,
 ) -> Result<Loaded<T>> {
-    let _ = (bytes, keys, limits);
-    todo!()
+    if !bytes.starts_with(&MAGIC) {
+        return decode_text(bytes, limits);
+    }
+    let (header, meta, payload) = open(bytes, keys)?;
+    let (header, meta, payload) = unpack(header, meta, &payload, limits)?;
+    let value = deserialize(header.format, &payload)?;
+    Ok(Loaded {
+        header,
+        meta,
+        value,
+    })
 }
 
 /// `replace_meta` on a container encrypted with one of `keys`: the payload is encrypted again,
 /// by the current key.
 #[cfg(feature = "encrypt")]
 pub fn replace_meta_encrypted(bytes: &[u8], meta: &Meta, keys: &KeyRing) -> Result<Vec<u8>> {
-    let _ = (bytes, meta, keys);
-    todo!()
+    let (header, _, payload) = open(bytes, keys)?;
+    seal(&header, meta, &payload, keys)
+}
+
+/// `split` that decrypts the payload of an encrypted container with `keys`.
+#[cfg(feature = "encrypt")]
+fn open<'a>(bytes: &'a [u8], keys: &KeyRing) -> Result<(Header, &'a [u8], Vec<u8>)> {
+    let (header, meta_len) = parse_header(bytes)?;
+    if bytes[5] & FLAG_ENCRYPTED == 0 {
+        let (header, meta, payload) = split(bytes)?;
+        return Ok((header, meta, payload.to_vec()));
+    }
+    let body = &bytes[HEADER_LEN..];
+    let (meta, payload) = body
+        .split_at_checked(meta_len)
+        .ok_or(Error::DecryptFailed)?;
+    let aad = [&bytes[..30], meta].concat();
+    let payload = keys
+        .cipher(bytes[7])?
+        .decrypt(
+            &XNonce::try_from(&bytes[30..54]).unwrap(),
+            Payload {
+                msg: payload,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| Error::DecryptFailed)?;
+    Ok((header, meta, payload))
+}
+
+/// Wraps a compressed payload in a container, encrypted by the current key of `keys` with the
+/// header and the metadata as associated data.
+#[cfg(feature = "encrypt")]
+fn seal(header: &Header, meta: &Meta, payload: &[u8], keys: &KeyRing) -> Result<Vec<u8>> {
+    let mut bytes = head(header, meta, FLAG_ENCRYPTED, keys.current)?;
+    let aad = [&bytes[..30], &bytes[HEADER_LEN..]].concat();
+    let nonce = XNonce::try_generate().map_err(|e| Error::Encode(e.to_string()))?;
+    let payload = keys
+        .cipher(keys.current)?
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: payload,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| Error::Encode("cannot encrypt the payload".into()))?;
+    bytes[30..54].copy_from_slice(&nonce);
+    bytes.extend_from_slice(&payload);
+    Ok(with_crc(bytes))
 }
 
 /// Checks the integrity of a file without decoding its state.
 pub(crate) fn verify(bytes: &[u8]) -> Result<()> {
     if bytes.starts_with(&MAGIC) {
-        split(bytes).map(drop)
+        match split(bytes) {
+            // Without the key only the header can be checked.
+            Err(Error::DecryptFailed) => Ok(()),
+            result => result.map(drop),
+        }
     } else {
         decode_text::<IgnoredAny>(bytes, &Limits::default()).map(drop)
     }
@@ -219,6 +291,15 @@ pub(crate) fn encode_payload(payload: &[u8], meta: &Meta, header: &Header) -> Re
 /// Verifies a container and returns its header, metadata and decompressed payload.
 pub(crate) fn decode_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, Meta, Vec<u8>)> {
     let (header, meta, payload) = split(bytes)?;
+    unpack(header, meta, payload, limits)
+}
+
+fn unpack(
+    header: Header,
+    meta: &[u8],
+    payload: &[u8],
+    limits: &Limits,
+) -> Result<(Header, Meta, Vec<u8>)> {
     let payload = decompress(header.compression, payload, limits.max_payload)?;
     Ok((header, decode_meta(meta)?, payload))
 }
@@ -433,33 +514,45 @@ impl Compression {
 }
 
 fn assemble(header: &Header, meta: &Meta, payload: &[u8]) -> Result<Vec<u8>> {
+    let mut bytes = head(header, meta, 0, 0)?;
+    bytes.extend_from_slice(payload);
+    let digest = xxh3_64(&bytes[HEADER_LEN..]);
+    bytes[30..38].copy_from_slice(&digest.to_le_bytes());
+    Ok(with_crc(bytes))
+}
+
+/// Header and metadata of a container, without digest or nonce and `header_crc`.
+fn head(header: &Header, meta: &Meta, flags: u8, key_id: u8) -> Result<Vec<u8>> {
     let meta = postcard::to_stdvec(meta).map_err(|e| Error::Encode(e.to_string()))?;
     let meta_len = u32::try_from(meta.len())
         .map_err(|_| Error::Encode("metadata larger than 4 GiB".into()))?;
 
-    let mut bytes = Vec::with_capacity(HEADER_LEN + meta.len() + payload.len());
+    let mut bytes = Vec::with_capacity(HEADER_LEN + meta.len());
     bytes.extend_from_slice(&MAGIC);
     bytes.push(CONTAINER_VERSION);
-    bytes.push(header.compression.code());
+    bytes.push(header.compression.code() | flags);
     bytes.push(header.format.code());
-    bytes.push(0); // key_id: not encrypted
+    bytes.push(key_id);
     bytes.extend_from_slice(&header.schema_version.to_le_bytes());
     bytes.extend_from_slice(&meta_len.to_le_bytes());
     bytes.extend_from_slice(&header.schema_hash);
-    bytes.extend_from_slice(&[0; 28]); // digest and header_crc, written below
+    bytes.extend_from_slice(&[0; 28]); // digest or nonce, and header_crc, written by the caller
     bytes.extend_from_slice(&meta);
-    bytes.extend_from_slice(payload);
+    Ok(bytes)
+}
 
-    let digest = xxh3_64(&bytes[HEADER_LEN..]);
-    bytes[30..38].copy_from_slice(&digest.to_le_bytes());
+fn with_crc(mut bytes: Vec<u8>) -> Vec<u8> {
     let crc = crc32fast::hash(&bytes[..54]);
     bytes[54..58].copy_from_slice(&crc.to_le_bytes());
-    Ok(bytes)
+    bytes
 }
 
 /// Verifies the whole container and splits it into header, metadata and payload.
 pub(crate) fn split(bytes: &[u8]) -> Result<(Header, &[u8], &[u8])> {
     let (header, meta_len) = parse_header(bytes)?;
+    if bytes[5] & FLAG_ENCRYPTED != 0 {
+        return Err(Error::DecryptFailed);
+    }
     let body = &bytes[HEADER_LEN..];
     if body.len() < meta_len {
         return Err(Error::DigestMismatch);
@@ -491,9 +584,6 @@ fn parse_header(bytes: &[u8]) -> Result<(Header, usize)> {
     }
     let format = Format::from_code(bytes[6])?;
     let compression = Compression::from_code(flags & FLAG_COMPRESSION)?;
-    if flags & FLAG_ENCRYPTED != 0 {
-        return Err(Error::DecryptFailed);
-    }
     let header = Header {
         format,
         compression,
