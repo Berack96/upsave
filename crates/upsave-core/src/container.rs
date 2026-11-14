@@ -521,22 +521,22 @@ fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
     Ok((header, canonical))
 }
 
-/// `text` without the whitespace outside strings.
+/// `text` without the whitespace outside strings and chars.
 #[cfg(feature = "ron")]
 fn without_spacing(text: &str) -> String {
-    let (mut in_string, mut escaped) = (false, false);
+    let (mut quote, mut escaped) = (None, false);
     text.chars()
         .filter(|&c| {
-            if !in_string {
-                in_string = c == '"';
+            let Some(open) = quote else {
+                quote = Some(c).filter(|c| matches!(c, '"' | '\''));
                 return !c.is_whitespace();
-            }
+            };
             if escaped {
                 escaped = false;
             } else if c == '\\' {
                 escaped = true;
-            } else if c == '"' {
-                in_string = false;
+            } else if c == open {
+                quote = None;
             }
             true
         })

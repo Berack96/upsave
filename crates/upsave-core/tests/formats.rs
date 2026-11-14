@@ -207,6 +207,23 @@ fn ron_digest_covers_names_and_strings_but_not_spacing() {
     assert_eq!(decode::<State>(respaced.as_bytes()).unwrap().value, state());
 }
 
+#[cfg(feature = "ron")]
+#[test]
+fn ron_digest_reads_a_quote_char_as_a_char() {
+    let value = ('"', "a b".to_string());
+    let header = header(Format::Ron, Compression::None);
+    let text = String::from_utf8(encode(&value, &meta(), &header).unwrap()).unwrap();
+    let respaced = text.replace("    ", "\t");
+    assert_ne!(respaced, text);
+    assert_eq!(
+        decode::<(char, String)>(respaced.as_bytes()).unwrap().value,
+        value
+    );
+    let edited = text.replacen("a b", "a  b", 1);
+    let result = decode::<(char, String)>(edited.as_bytes());
+    assert!(matches!(result, Err(Error::DigestMismatch)), "{result:?}");
+}
+
 #[cfg(feature = "toml")]
 #[test]
 fn value_the_format_cannot_hold_gives_encode_error() {
