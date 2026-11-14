@@ -49,7 +49,9 @@ XChaCha20-Poly1305, with the current key of the `KeyRing`, whose id goes in `key
 nonce at every write. The associated data is bytes `0..30` of the header followed by the metadata,
 so a change to either makes decryption fail. An encrypted file always uses this container, whatever
 its format. `decode_encrypted` decrypts with the key of the ring whose id is `key_id`, and also reads
-files that are not encrypted.
+files that are not encrypted, so a game can turn encryption on without a migration: a file not
+encrypted can therefore replace an encrypted one unnoticed, there is no protection against the
+downgrade.
 
 ## Text formats
 
@@ -70,8 +72,9 @@ uncompressed file is readable in an editor:
 }
 ```
 
-`digest` is the xxh3-64 of the canonical text of the document without `upsave`: the document read
-without its types and written as compact JSON with sorted keys. Formatting changes do not alter it.
+`digest` is the xxh3-64 of the canonical text of the document without `digest`: the document read
+without its types and written as compact JSON with sorted keys, so it covers the other fields of
+`upsave` too. Formatting changes do not alter it.
 RON read without its types loses struct and enum variant names, so in RON the digest does not
 cover them.
 
@@ -82,16 +85,17 @@ text gives the format: `{` JSON, `(` RON, `[` TOML.
 
 | Check | Error |
 |---|---|
-| The text starts as one of the formats and has a valid `upsave` object | `WrongMagic` |
 | The text, decompressed, is at most `Limits::max_payload` bytes | `PayloadTooLarge` |
-| The text parses | `DigestMismatch` |
+| The text starts as one of the formats | `WrongMagic` |
+| The text parses: unparseable text counts as corrupted | `DigestMismatch` |
+| The document has a valid `upsave` object | `WrongMagic` |
 | `container_version` and `format` are known and `format` matches the text | `UnsupportedContainer` |
 | `digest` matches | `DigestMismatch` |
 | `schema_hash` is 32 hex digits | `HeaderCorrupted` |
 | Metadata and state decode as the expected types | `Decode` |
 
-`read_meta` reads a text file whole. Replacing the metadata and the migrations (`decode_dynamic`,
-`load_dynamic`) work only on the binary container with format `0`.
+`read_meta` reads a text file whole. Replacing the metadata does not work on text files, and the
+migrations (`decode_dynamic`, `load_dynamic`) work only on the binary container with format `0`.
 
 ## Reading
 
@@ -114,7 +118,7 @@ the digest, which needs the payload.
 Replacing the metadata (`replace_meta`, `save_meta` on a file) writes the same payload bytes behind
 the new header and metadata, with the digest computed again. On an encrypted file
 (`replace_meta_encrypted`, `save_meta_encrypted`) the payload is decrypted and encrypted again with a
-new nonce and the current key of the ring.
+new nonce and the current key of the ring; a file not encrypted gives `DecryptFailed`.
 
 ## Schema
 
