@@ -1,6 +1,7 @@
 //! Container, formats, digests, encryption and migration engine of upsave.
 
 mod container;
+mod diff;
 mod error;
 mod file;
 mod migrate;
@@ -11,6 +12,7 @@ pub use container::{
     CONTAINER_VERSION, Compression, DEFAULT_MAX_PAYLOAD, HEADER_LEN, Header, Limits, Loaded, MAGIC,
     Meta, decode, decode_with, encode, read_meta, replace_meta,
 };
+pub use diff::{FieldsDiff, SchemaDiff, TypeChange, TypeDiff, VariantsDiff};
 pub use error::{Error, Result};
 pub use file::{
     Source, backup_path, load_or_recover, load_or_recover_with, save_meta, write_atomic,
