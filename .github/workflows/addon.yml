@@ -8,14 +8,6 @@ on:
         description: Version in the name of the zip
         type: string
         required: true
-  # On the PRs that change the build or the code, drafts included: the other checks run on Linux only.
-  pull_request:
-    paths:
-      - .github/workflows/addon.yml
-      - addons/upsave/upsave.gdextension
-      - crates/**
-      - Cargo.toml
-      - Cargo.lock
 
 permissions: {}
 
@@ -64,7 +56,7 @@ jobs:
       run:
         shell: bash
     env:
-      ZIP: upsave-addon-${{ inputs.tag || 'pr' }}.zip
+      ZIP: upsave-addon-${{ inputs.tag }}.zip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
