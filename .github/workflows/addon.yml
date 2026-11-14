@@ -24,19 +24,32 @@ jobs:
         include:
           - os: linux
             runs-on: ubuntu-latest
-            lib: libupsave_godot.so
+            run: |
+              cargo build -p upsave-godot --release
+              cp target/release/libupsave_godot.so bin/
           - os: windows
             runs-on: windows-latest
-            lib: upsave_godot.dll
+            run: |
+              cargo build -p upsave-godot --release
+              cp target/release/upsave_godot.dll bin/
+          # Universal library: arm64 and x86_64 in one file.
           - os: macos
             runs-on: macos-latest
-            lib: libupsave_godot.dylib
+            run: |
+              rustup target add aarch64-apple-darwin x86_64-apple-darwin
+              cargo build -p upsave-godot --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+              lipo -create -output bin/libupsave_godot.dylib \
+                target/aarch64-apple-darwin/release/libupsave_godot.dylib \
+                target/x86_64-apple-darwin/release/libupsave_godot.dylib
     permissions:
       contents: read
     uses: Berack96/workflows/.github/workflows/test.yml@v1.0.0
     with:
       runs-on: ${{ matrix.runs-on }}
-      run: echo "build of ${{ matrix.lib }} not implemented"
+      pre-run: mkdir bin
+      run: ${{ matrix.run }}
+      artifact: lib-${{ matrix.os }}
+      artifact-path: bin
 
   package:
     name: Package
@@ -50,7 +63,15 @@ jobs:
     env:
       ZIP: upsave-addon-${{ inputs.tag || 'pr' }}.zip
     steps:
-      - run: echo "$ZIP not implemented"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lib-*
+          merge-multiple: true
+          path: addons/upsave/bin
+      - run: zip -r "$ZIP" addons/upsave
       # Unzipped at the root of a project: only the addon, with every library `upsave.gdextension` references.
       - name: Check
         run: |
@@ -64,3 +85,8 @@ jobs:
           for lib in $libs; do
             grep -qxF "${lib#res://}" <<< "$entries" || { echo "::error::${lib#res://} is not in the zip"; exit 1; }
           done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: addon
+          path: ${{ env.ZIP }}
+          retention-days: 1
