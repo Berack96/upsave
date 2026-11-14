@@ -453,7 +453,7 @@ when** is verified.
 
 ### F1 · Workspace and CI setup · ⭐★★★★
 
-Workspace with the six empty crates, `rust-toolchain.toml`, `deny.toml`, Rust toolchain in
+Workspace with the six empty crates, `deny.toml`, Rust toolchain in
 `.mise.toml` and real `lint`/`lint:check`/`test` tasks.
 
 **Done when.** A PR runs fmt, clippy, tests and security, and a failure in any of them blocks it.
