@@ -8,11 +8,14 @@ on:
         description: Version in the name of the zip
         type: string
         required: true
-  # On the PRs that change the build, drafts included.
+  # On the PRs that change the build or the code, drafts included: the other checks run on Linux only.
   pull_request:
     paths:
       - .github/workflows/addon.yml
       - addons/upsave/upsave.gdextension
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
 
 permissions: {}
 
@@ -81,7 +84,7 @@ jobs:
             exit 1
           fi
           libs=$(unzip -p "$ZIP" addons/upsave/upsave.gdextension | grep -o 'res://[^"]*' | sort -u)
-          [ -n "$libs" ]
+          [ -n "$libs" ] || { echo "::error::no libraries in upsave.gdextension"; exit 1; }
           for lib in $libs; do
             grep -qxF "${lib#res://}" <<< "$entries" || { echo "::error::${lib#res://} is not in the zip"; exit 1; }
           done
