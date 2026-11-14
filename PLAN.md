@@ -414,7 +414,7 @@ become codes in `result.error` plus a readable message, in C# an `UpsaveExceptio
 - **C# target:** `netstandard2.1` only: Unity, Godot .NET and .NET 8+ all load it.
 - **Synchronous API in v1:** `save_async`/`load_async` on a real thread come later, next to the
   synchronous methods (§12). In GDScript, `await` without a thread would still freeze the game.
-- **MSRV:** the stable Rust of the moment of F1, pinned in `rust-toolchain.toml` and in
+- **MSRV:** the stable Rust of the moment of F1, pinned in `.mise.toml` and in
   `rust-version`.
 - **CI:** the workflows already in the repo, which call `Berack96/workflows`: `pr.yml` (tests +
   security), `title.yml`, `preview.yml` (tag `vYYYY.MM-preview.NNN` and pre-release on every push
