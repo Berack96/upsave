@@ -127,6 +127,77 @@ fn frozen_shape(path: Tokens, fields: &syn::Fields) -> (Tokens, Tokens, Tokens) 
     (take, pattern, map)
 }
 
+/// The chain of the migrations in a folder, relative to the package root:
+/// `include_migrations!("upsave/migrations")` gives a `Result<Migrations>`.
+///
+/// Each `NNNN_name` folder has its `schema.json` and, after the first, a `migration.rs` with
+/// `pub const DESTRUCTIVE: bool` and `pub fn migrate(old: <frozen type of N - 1>) -> <of N>`.
+#[proc_macro]
+pub fn include_migrations(input: TokenStream) -> TokenStream {
+    let dir = parse_macro_input!(input as LitStr);
+    expand_migrations(&dir)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn expand_migrations(dir: &LitStr) -> syn::Result<Tokens> {
+    let error = |message: String| syn::Error::new_spanned(dir, message);
+    let root = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| error(e.to_string()))?;
+    let path = Path::new(&root).join(dir.value());
+    let mut folders: Vec<PathBuf> = fs::read_dir(&path)
+        .map_err(|e| error(format!("{}: {e}", path.display())))?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+
+    let (mut modules, mut steps) = (Vec::new(), Vec::new());
+    for folder in folders {
+        let folder = folder.canonicalize().unwrap_or(folder);
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        let Some((version, step)) = name
+            .split_once('_')
+            .and_then(|(n, step)| Some((n.parse::<u16>().ok()?, step)))
+        else {
+            return Err(error(format!(
+                "{}: not a `NNNN_name` folder",
+                folder.display()
+            )));
+        };
+        let schema = folder.join("schema.json");
+        fs::read_to_string(&schema)
+            .map_err(|e| e.to_string())
+            .and_then(|json| Schema::from_json(&json).map_err(|e| e.to_string()))
+            .map_err(|e| error(format!("{}: {e}", schema.display())))?;
+        let schema = schema.to_string_lossy();
+
+        let migration = folder.join("migration.rs");
+        let (destructive, migrate) = if migration.is_file() {
+            let module = quote::format_ident!("migration_{version}");
+            let migration = migration.to_string_lossy();
+            modules.push(quote!(#[path = #migration] mod #module;));
+            (
+                quote!(#module::DESTRUCTIVE),
+                quote!(::std::option::Option::Some(::upsave::migrate_frozen(#module::migrate))),
+            )
+        } else {
+            (quote!(false), quote!(::std::option::Option::None))
+        };
+        steps.push(quote!(::upsave::Migration {
+            version: #version,
+            name: ::std::string::String::from(#step),
+            schema: ::upsave::Schema::from_json(include_str!(#schema))
+                .expect("checked by include_migrations!"),
+            destructive: #destructive,
+            migrate: #migrate,
+        }));
+    }
+    Ok(quote!({
+        #(#modules)*
+        ::upsave::Migrations::new(::std::vec![#(#steps),*])
+    }))
+}
+
 /// A field of the type: its schema name, Rust type and old name.
 struct Desc {
     name: String,
