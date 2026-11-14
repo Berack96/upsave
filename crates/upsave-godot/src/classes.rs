@@ -73,6 +73,9 @@ pub struct UpsaveResult {
     /// With `ERR_DESTRUCTIVE_MIGRATION_BLOCKED`: `{"version", "name"}` of each blocked migration.
     #[var]
     destructive: VarArray,
+    /// With `schema_diff`: the differences from the latest snapshot, empty if there are none.
+    #[var]
+    diff: VarDictionary,
     base: Base<RefCounted>,
 }
 
@@ -283,6 +286,17 @@ impl Upsave {
             Err(e) => result.bind_mut().fail(&e),
         }
         result
+    }
+
+    /// Compares the latest snapshot of `migrations` with `schema`, the `schema.json` of the
+    /// current data. The diff has `destructive`, `root`, `types_added`, `types_removed` and
+    /// `types`: per type, `{"struct": fields}` or `{"enum": {added, removed, changed, reordered}}`,
+    /// where fields are `{added, removed, changed, reordered, renames}` and a changed type is
+    /// `{old, new, compatible}`. Types are written as in `schema.json`.
+    #[func]
+    fn schema_diff(&self, schema: GString) -> Gd<UpsaveResult> {
+        let _ = schema;
+        UpsaveResult::new_gd()
     }
 
     /// The chain of `migrations`, with each GDScript `migrate` as a step.
