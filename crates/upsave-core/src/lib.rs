@@ -4,6 +4,7 @@ mod container;
 mod diff;
 mod error;
 mod file;
+mod frozen;
 mod migrate;
 mod saveable;
 mod schema;
@@ -23,6 +24,7 @@ pub use file::{
     Source, backup_path, load_or_recover, load_or_recover_with, save_meta, write_atomic,
     write_with_backups,
 };
+pub use frozen::{Frozen, migrate_frozen, take_field};
 pub use migrate::{
     LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic, load_dynamic,
     version_backup_path,
