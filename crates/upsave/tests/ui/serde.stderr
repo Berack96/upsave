@@ -1,0 +1,5 @@
+error: `#[serde(skip)]` changes the saved data: not supported by Saveable
+ --> tests/ui/serde.rs:7:32
+  |
+7 |     #[serde(rename = "health", skip)]
+  |                                ^^^^
