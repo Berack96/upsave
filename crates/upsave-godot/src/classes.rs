@@ -18,7 +18,7 @@ use crate::convert::{to_objects, to_value, to_variant};
 
 /// Base of the classes whose `@export` properties are saved.
 #[derive(GodotClass)]
-#[class(base = Resource, init)]
+#[class(base = Resource, init, tool)]
 pub struct SaveData {
     base: Base<Resource>,
 }
@@ -26,7 +26,7 @@ pub struct SaveData {
 /// The step to a version. Scripts that extend it define `func migrate(old: Dictionary) -> Dictionary`,
 /// from the data of the previous version to the data of `version`; version 1 has no script.
 #[derive(GodotClass)]
-#[class(base = Resource, init)]
+#[class(base = Resource, init, tool)]
 pub struct SaveMigration {
     #[export]
     version: i64,
@@ -43,7 +43,7 @@ pub struct SaveMigration {
 
 /// The chain of migrations of a game.
 #[derive(GodotClass)]
-#[class(base = Resource, init)]
+#[class(base = Resource, init, tool)]
 pub struct SaveMigrations {
     #[export]
     migrations: Array<Gd<SaveMigration>>,
@@ -52,7 +52,7 @@ pub struct SaveMigrations {
 
 /// Outcome of an `Upsave` call: `error` is `Upsave.OK` or one of the `Upsave.ERR_*` codes.
 #[derive(GodotClass)]
-#[class(base = RefCounted, init)]
+#[class(base = RefCounted, init, tool)]
 pub struct UpsaveResult {
     #[var]
     error: i64,
@@ -81,7 +81,7 @@ pub struct UpsaveResult {
 
 /// Saves and loads `SaveData`, migrating old files with `migrations`.
 #[derive(GodotClass)]
-#[class(base = RefCounted)]
+#[class(base = RefCounted, tool)]
 pub struct Upsave {
     #[var]
     migrations: Option<Gd<SaveMigrations>>,
