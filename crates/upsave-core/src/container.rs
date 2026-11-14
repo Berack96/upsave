@@ -390,7 +390,7 @@ struct TextHeader {
     format: u8,
     schema_version: u16,
     schema_hash: String,
-    /// xxh3-64 of the canonical text of `meta` and `data`.
+    /// xxh3-64 of the canonical text of the document without this field.
     digest: String,
 }
 
@@ -417,7 +417,8 @@ fn encode_text<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<
         meta: meta.clone(),
         data: value,
     };
-    let (_, canonical) = canonical(header.format, &serialize(header.format, &doc)?)?;
+    let (_, canonical) = canonical(header.format, &serialize(header.format, &doc)?)
+        .map_err(|e| Error::Encode(e.to_string()))?;
     doc.upsave.digest = format!("{:016x}", xxh3_64(&canonical));
     compress(header.compression, &serialize(header.format, &doc)?)
 }
@@ -427,7 +428,7 @@ fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loa
     let compression = if bytes.starts_with(&LZ4_MAGIC) {
         Compression::Fast
     } else if bytes.starts_with(&ZSTD_MAGIC) {
-        Compression::from_code(2)?
+        Compression::from_code(2)? // zstd, unsupported without the `zstd` feature
     } else {
         Compression::None
     };
@@ -461,8 +462,8 @@ fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loa
     })
 }
 
-/// The `upsave` object of a text document and the canonical text of the rest, which the digest
-/// covers: compact JSON with sorted keys, whatever the format.
+/// The `upsave` object of a text document and the canonical text of the document without the
+/// digest, which the digest covers: compact JSON with sorted keys, whatever the format.
 fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
     let doc: Result<serde_json::Value> = match format {
         // shortcut: RON read without its types drops struct and variant names, so the digest does
@@ -475,10 +476,11 @@ fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
     let Ok(serde_json::Value::Object(mut doc)) = doc else {
         return Err(Error::DigestMismatch);
     };
-    let upsave = doc.remove("upsave").ok_or(Error::WrongMagic)?;
-    let upsave = serde_json::from_value(upsave).map_err(|_| Error::WrongMagic)?;
+    let upsave = doc.get_mut("upsave").ok_or(Error::WrongMagic)?;
+    let header = serde_json::from_value(upsave.clone()).map_err(|_| Error::WrongMagic)?;
+    upsave.as_object_mut().map(|u| u.remove("digest"));
     let canonical = serde_json::to_vec(&doc).map_err(|e| Error::Encode(e.to_string()))?;
-    Ok((upsave, canonical))
+    Ok((header, canonical))
 }
 
 fn parse_hash(hex: &str) -> Option<[u8; 16]> {

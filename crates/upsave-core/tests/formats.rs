@@ -22,6 +22,7 @@ struct State {
     inventory: Vec<u32>,
     pet: Pet,
     stats: BTreeMap<String, f32>,
+    slots: BTreeMap<u32, String>,
 }
 
 fn state() -> State {
@@ -32,6 +33,7 @@ fn state() -> State {
         inventory: (0..300).collect(),
         pet: Pet::Cat { lives: 9 },
         stats: [("speed".to_string(), 1.5), ("luck".to_string(), 0.25)].into(),
+        slots: [(2, "sword".to_string()), (10, "shield".to_string())].into(),
     }
 }
 
@@ -142,8 +144,15 @@ fn compressed_text_opens_with_the_compressor() {
 #[test]
 fn edited_text_gives_digest_mismatch() {
     let text = String::from_utf8(json(Compression::None)).unwrap();
-    for (from, to) in [("\"Ada\"", "\"Bob\""), ("\"Game 1\"", "\"Game 2\"")] {
+    let edits = [
+        ("\"Ada\"", "\"Bob\""),
+        ("\"Game 1\"", "\"Game 2\""),
+        ("\"schema_version\": 515", "\"schema_version\": 514"),
+        ("\"a0a1", "\"b0a1"),
+    ];
+    for (from, to) in edits {
         let edited = text.replacen(from, to, 1);
+        assert_ne!(edited, text, "{from} not found");
         let result = decode::<State>(edited.as_bytes());
         assert!(
             matches!(result, Err(Error::DigestMismatch)),
@@ -157,6 +166,17 @@ fn reformatted_text_still_loads() {
     let doc: serde_json::Value = serde_json::from_slice(&json(Compression::None)).unwrap();
     let compact = serde_json::to_vec(&doc).unwrap();
     assert_eq!(decode::<State>(&compact).unwrap().value, state());
+}
+
+#[cfg(feature = "toml")]
+#[test]
+fn value_the_format_cannot_hold_gives_encode_error() {
+    let result = encode(
+        &u128::MAX,
+        &meta(),
+        &header(Format::Toml, Compression::None),
+    );
+    assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
 }
 
 #[test]
