@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::container::{decode_payload, encode_payload};
 use crate::{
-    Compression, Error, Header, Limits, Loaded, Meta, Result, Schema, Value, decode_value_with,
-    encode_value, write_atomic,
+    Compression, Error, Format, Header, Limits, Loaded, Meta, Result, Schema, Value,
+    decode_value_with, encode_value, write_atomic,
 };
 
 /// Converts the value of version `N - 1` into the value of version `N`.
@@ -120,6 +120,7 @@ pub fn encode_dynamic(
         .schema(latest)
         .expect("a chain has its latest version");
     let header = Header {
+        format: Format::Binary,
         compression,
         schema_version: latest,
         schema_hash: schema.hash(),
@@ -135,6 +136,9 @@ pub fn decode_dynamic(
     options: &LoadOptions,
 ) -> Result<Loaded<Value>> {
     let (header, meta, payload) = decode_payload(bytes, &options.limits)?;
+    if header.format != Format::Binary {
+        return Err(Error::UnsupportedContainer);
+    }
     let value = migrations.upgrade(&header, &payload, options)?;
     Ok(Loaded {
         header,

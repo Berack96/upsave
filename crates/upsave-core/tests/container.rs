@@ -44,6 +44,7 @@ fn header(compression: Compression) -> Header {
         compression,
         schema_version: 0x0203,
         schema_hash: core::array::from_fn(|i| i as u8 + 0xA0),
+        ..Header::default()
     }
 }
 
@@ -292,7 +293,7 @@ fn unknown_container_version_is_unsupported() {
 #[test]
 fn unknown_format_is_unsupported() {
     let mut bytes = file(Compression::Fast);
-    bytes[6] = 1;
+    bytes[6] = 5;
     fix_crc(&mut bytes);
     assert!(matches!(
         decode::<State>(&bytes),

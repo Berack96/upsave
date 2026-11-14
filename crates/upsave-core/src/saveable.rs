@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::{
-    Compression, Error, Header, LoadOptions, Loaded, Meta, Migrations, Result, Schema, Type,
-    TypeDef, Value, decode_dynamic, encode, encode_value, load_dynamic,
+    Compression, Error, Format, Header, LoadOptions, Loaded, Meta, Migrations, Result, Schema,
+    Type, TypeDef, Value, decode_dynamic, encode, encode_value, load_dynamic,
 };
 
 /// A Rust type that describes its schema: implemented by `#[derive(Saveable)]` for structs and
@@ -60,6 +60,7 @@ pub fn encode_saveable<T: Saveable + Serialize>(
 ) -> Result<Vec<u8>> {
     let schema = registered::<T>(migrations)?;
     let header = Header {
+        format: Format::Binary,
         compression,
         schema_version: migrations.latest(),
         schema_hash: schema.hash(),

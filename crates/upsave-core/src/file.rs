@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-use crate::container::split;
+use crate::container::verify;
 use crate::{Error, Limits, Loaded, Meta, Result, decode_with, replace_meta};
 
 /// Which file `load_or_recover` loaded.
@@ -37,7 +37,7 @@ pub fn write_with_backups(path: impl AsRef<Path>, bytes: &[u8], backups: u32) ->
         result => Some(result?),
     };
     // A corrupted file is not a backup: rotating it would push out the good ones.
-    if let Some(current) = current.filter(|c| backups > 0 && split(c).is_ok()) {
+    if let Some(current) = current.filter(|c| backups > 0 && verify(c).is_ok()) {
         for n in (1..backups).rev() {
             match fs::rename(backup_path(path, n), backup_path(path, n + 1)) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -84,6 +84,19 @@ pub fn load_or_recover_with<T: DeserializeOwned>(
 pub fn save_meta(path: impl AsRef<Path>, meta: &Meta) -> Result<()> {
     let path = path.as_ref();
     let bytes = replace_meta(&fs::read(path)?, meta)?;
+    write_atomic(path, &bytes)
+}
+
+/// `save_meta` on a file encrypted with one of `keys`: the payload is encrypted again, by the
+/// current key.
+#[cfg(feature = "encrypt")]
+pub fn save_meta_encrypted(
+    path: impl AsRef<Path>,
+    meta: &Meta,
+    keys: &crate::KeyRing,
+) -> Result<()> {
+    let path = path.as_ref();
+    let bytes = crate::replace_meta_encrypted(&fs::read(path)?, meta, keys)?;
     write_atomic(path, &bytes)
 }
 
