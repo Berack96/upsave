@@ -1,6 +1,7 @@
 # upsave file format
 
-Byte-by-byte specification of the binary container, version 1. All integers are little-endian.
+Byte-by-byte specification of the binary container, version 1, and of the text document used by
+the text formats. All integers are little-endian.
 
 ## Layout
 
@@ -9,15 +10,15 @@ Byte-by-byte specification of the binary container, version 1. All integers are 
 | 0 | `magic` | `[u8; 4]` | `b"UPSV"` |
 | 4 | `container_version` | `u8` | `1` |
 | 5 | `flags` | `u8` | bits 0-1 compression: `0` none, `1` LZ4 frame, `2` zstd frame. Bit 2: encrypted payload. Other bits: `0` |
-| 6 | `format` | `u8` | `0` binary (`postcard`) |
+| 6 | `format` | `u8` | `0` binary (`postcard`), `1` JSON, `2` RON, `3` MessagePack (named fields), `4` TOML. RON, MessagePack and TOML need the cargo features `ron`, `msgpack`, `toml` |
 | 7 | `key_id` | `u8` | Key that encrypted the payload; `0` if not encrypted |
 | 8 | `schema_version` | `u16` | Number of the migration the file was written with |
 | 10 | `meta_len` | `u32` | Length of the metadata in bytes |
 | 14 | `schema_hash` | `[u8; 16]` | Truncated hash of the schema of `schema_version` |
-| 30 | `digest` | `[u8; 24]` | xxh3-64 of bytes `58..` (metadata + payload), then 16 zero bytes |
+| 30 | `digest` / `nonce` | `[u8; 24]` | Not encrypted: xxh3-64 of bytes `58..` (metadata + payload), then 16 zero bytes. Encrypted: the XChaCha20-Poly1305 nonce |
 | 54 | `header_crc` | `u32` | CRC32 (IEEE) of bytes `0..54` |
 | 58 | `meta` | `meta_len` bytes | Metadata, always in clear and uncompressed |
-| 58 + `meta_len` | `payload` | rest of the file | Game state serialized with `postcard`, then compressed |
+| 58 + `meta_len` | `payload` | rest of the file | Game state serialized with `format`, then compressed, then encrypted |
 
 ## Metadata
 
@@ -34,12 +35,63 @@ new `container_version`.
 
 ## Writing
 
-1. Serialize the state with `postcard`.
+1. Serialize the state with `format`.
 2. Compress it with the compression of `flags`: LZ4 or zstd in their standard frame format, so
    `lz4 -d` and `zstd -d` decompress an extracted payload.
 3. Write header, metadata and payload, then the digest, then `header_crc`.
 
 For the same input the bytes are the same.
+
+## Encryption
+
+With the `encrypt` cargo feature, `encode_encrypted` encrypts the compressed payload with
+XChaCha20-Poly1305, with the current key of the `KeyRing`, whose id goes in `key_id`, and a random
+nonce at every write. The associated data is bytes `0..30` of the header followed by the metadata,
+so a change to either makes decryption fail. An encrypted file always uses this container, whatever
+its format. `decode_encrypted` decrypts with the key of the ring whose id is `key_id`, and also reads
+files that are not encrypted.
+
+## Text formats
+
+Not encrypted, a JSON, RON or TOML file is a text document instead of the container, so the
+uncompressed file is readable in an editor:
+
+```json
+{
+  "upsave": {
+    "container_version": 1,
+    "format": 1,
+    "schema_version": 3,
+    "schema_hash": "<32 hex digits>",
+    "digest": "<16 hex digits>"
+  },
+  "meta": { "slot_name": "Game 1", "...": "..." },
+  "data": { "...": "..." }
+}
+```
+
+`digest` is the xxh3-64 of the canonical text of the document without `upsave`: the document read
+without its types and written as compact JSON with sorted keys. Formatting changes do not alter it.
+RON read without its types loses struct and enum variant names, so in RON the digest does not
+cover them.
+
+With compression, the whole document is compressed in the standard frame of the compressor. The
+reader recognizes the file from its first bytes: `UPSV` is the container, the LZ4 frame
+(`04 22 4D 18`) or zstd (`28 B5 2F FD`) magic a compressed document; then the first character of the
+text gives the format: `{` JSON, `(` RON, `[` TOML.
+
+| Check | Error |
+|---|---|
+| The text starts as one of the formats and has a valid `upsave` object | `WrongMagic` |
+| The text, decompressed, is at most `Limits::max_payload` bytes | `PayloadTooLarge` |
+| The text parses | `DigestMismatch` |
+| `container_version` and `format` are known and `format` matches the text | `UnsupportedContainer` |
+| `digest` matches | `DigestMismatch` |
+| `schema_hash` is 32 hex digits | `HeaderCorrupted` |
+| Metadata and state decode as the expected types | `Decode` |
+
+`read_meta` reads a text file whole. Replacing the metadata and the migrations (`decode_dynamic`,
+`load_dynamic`) work only on the binary container with format `0`.
 
 ## Reading
 
@@ -51,8 +103,8 @@ deserializer.
 | The file starts with `magic` | `WrongMagic` |
 | The file has the 58 bytes of the header and `header_crc` matches | `HeaderCorrupted` |
 | `container_version`, `format`, compression and the other bits of `flags` are known (zstd needs the `zstd` cargo feature) | `UnsupportedContainer` |
-| The payload is not encrypted (this version has no keys) | `DecryptFailed` |
-| `meta_len` fits in the file and `digest` matches | `DigestMismatch` |
+| The payload is not encrypted, or (`decode_encrypted`) the key ring has `key_id` and the payload decrypts with it | `DecryptFailed` |
+| Not encrypted: `meta_len` fits in the file and `digest` matches | `DigestMismatch` |
 | The uncompressed payload is at most `Limits::max_payload` bytes, 256 MiB by default | `PayloadTooLarge` |
 | Metadata and payload decode as the expected types | `Decode` |
 
@@ -60,7 +112,9 @@ The slot list reads only the header and the metadata (`read_meta`): it checks `h
 the digest, which needs the payload.
 
 Replacing the metadata (`replace_meta`, `save_meta` on a file) writes the same payload bytes behind
-the new header and metadata, with the digest computed again.
+the new header and metadata, with the digest computed again. On an encrypted file
+(`replace_meta_encrypted`, `save_meta_encrypted`) the payload is decrypted and encrypted again with a
+new nonce and the current key of the ring.
 
 ## Schema
 
@@ -124,7 +178,8 @@ then writes the file again at the latest version, with the same compression and 
   onto the file. Two writes to the same file must not run at the same time: they share `<name>.tmp`.
 - With backups enabled, before each write the previous file is copied to `<name>.bak1`, and the
   older ones move to `<name>.bak2` … `<name>.bakN`; the oldest is dropped. A previous file that
-  fails the checks is not kept as a backup.
+  fails the checks is not kept as a backup; of an encrypted file, without the key, only the header
+  is checked.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
   in order and returns the first one that loads. A file over the size limit is not replaced by a
   backup: it gives `PayloadTooLarge`.
