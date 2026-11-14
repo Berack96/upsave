@@ -51,3 +51,16 @@ jobs:
       ZIP: upsave-addon-${{ inputs.tag || 'pr' }}.zip
     steps:
       - run: echo "$ZIP not implemented"
+      # Unzipped at the root of a project: only the addon, with every library `upsave.gdextension` references.
+      - name: Check
+        run: |
+          entries=$(unzip -Z1 "$ZIP")
+          if grep -v '^addons/upsave/' <<< "$entries"; then
+            echo "::error::files outside addons/upsave/"
+            exit 1
+          fi
+          libs=$(unzip -p "$ZIP" addons/upsave/upsave.gdextension | grep -o 'res://[^"]*' | sort -u)
+          [ -n "$libs" ]
+          for lib in $libs; do
+            grep -qxF "${lib#res://}" <<< "$entries" || { echo "::error::${lib#res://} is not in the zip"; exit 1; }
+          done
