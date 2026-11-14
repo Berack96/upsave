@@ -1,4 +1,4 @@
-# Push to main: preview tag `vYYYY.MM-preview.NNN` and pre-release; only the latest three preview tags are kept.
+# Push to main: preview tag `vYYYY.MM-preview.NNN` and pre-release with the addon zip; only the latest three preview tags are kept.
 name: Preview
 
 on:
@@ -10,8 +10,31 @@ on:
 permissions: {}
 
 jobs:
+  version:
+    name: Version
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: read
+    uses: Berack96/workflows/.github/workflows/release.yml@v1.0.0
+    with:
+      tag: v{YYYY}.{MM}-preview.{NNN}
+      release-tag: v{X}.{Y}.{Z}
+      dry-run: true
+
+  addon:
+    name: Addon
+    needs: version
+    if: needs.version.outputs.tag != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/addon.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+
   release:
     name: Pre-release
+    needs: [version, addon]
     permissions:
       contents: write
       pull-requests: read
@@ -22,3 +45,5 @@ jobs:
       release-tag: v{X}.{Y}.{Z}
       github-release: prerelease
       prune-keep: 3
+      expect-tag: ${{ needs.version.outputs.tag }}
+      artifact: addon

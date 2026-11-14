@@ -1,0 +1,95 @@
+# Addon zip: `upsave-godot` built for each platform, packed with `addons/upsave/` as an artifact of the run.
+name: Addon
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Version in the name of the zip
+        type: string
+        required: true
+  # On the PRs that change the build or the code, drafts included: the other checks run on Linux only.
+  pull_request:
+    paths:
+      - .github/workflows/addon.yml
+      - addons/upsave/upsave.gdextension
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    strategy:
+      matrix:
+        include:
+          - os: linux
+            runs-on: ubuntu-latest
+            run: |
+              cargo build -p upsave-godot --release
+              cp target/release/libupsave_godot.so bin/
+          - os: windows
+            runs-on: windows-latest
+            run: |
+              cargo build -p upsave-godot --release
+              cp target/release/upsave_godot.dll bin/
+          # Universal library: arm64 and x86_64 in one file.
+          - os: macos
+            runs-on: macos-latest
+            run: |
+              rustup target add aarch64-apple-darwin x86_64-apple-darwin
+              cargo build -p upsave-godot --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+              lipo -create -output bin/libupsave_godot.dylib \
+                target/aarch64-apple-darwin/release/libupsave_godot.dylib \
+                target/x86_64-apple-darwin/release/libupsave_godot.dylib
+    permissions:
+      contents: read
+    uses: Berack96/workflows/.github/workflows/test.yml@v1.0.0
+    with:
+      runs-on: ${{ matrix.runs-on }}
+      pre-run: mkdir bin
+      run: ${{ matrix.run }}
+      artifact: lib-${{ matrix.os }}
+      artifact-path: bin
+
+  package:
+    name: Package
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      ZIP: upsave-addon-${{ inputs.tag || 'pr' }}.zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: lib-*
+          merge-multiple: true
+          path: addons/upsave/bin
+      - run: zip -r "$ZIP" addons/upsave
+      # Unzipped at the root of a project: only the addon, with every library `upsave.gdextension` references.
+      - name: Check
+        run: |
+          entries=$(unzip -Z1 "$ZIP")
+          if grep -v '^addons/upsave/' <<< "$entries"; then
+            echo "::error::files outside addons/upsave/"
+            exit 1
+          fi
+          libs=$(unzip -p "$ZIP" addons/upsave/upsave.gdextension | grep -o 'res://[^"]*' | sort -u)
+          [ -n "$libs" ] || { echo "::error::no libraries in upsave.gdextension"; exit 1; }
+          for lib in $libs; do
+            grep -qxF "${lib#res://}" <<< "$entries" || { echo "::error::${lib#res://} is not in the zip"; exit 1; }
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: addon
+          path: ${{ env.ZIP }}
+          retention-days: 1
