@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use godot::classes::{Object, ProjectSettings};
+use godot::classes::{Json, Object, ProjectSettings};
 use godot::prelude::*;
 use upsave_core::{
     Compression, Error, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations, Schema, Value,
@@ -295,8 +295,23 @@ impl Upsave {
     /// `{old, new, compatible}`. Types are written as in `schema.json`.
     #[func]
     fn schema_diff(&self, schema: GString) -> Gd<UpsaveResult> {
-        let _ = schema;
-        UpsaveResult::new_gd()
+        let diff = (|| {
+            let chain = self.chain()?;
+            let latest = chain
+                .schema(chain.latest())
+                .expect("a chain has its latest version");
+            Ok(latest.diff(&Schema::from_json(&schema.to_string())?))
+        })();
+        let mut result = UpsaveResult::new_gd();
+        match diff {
+            Ok(diff) if diff.is_empty() => {}
+            Ok(diff) => {
+                let json = serde_json::to_string(&diff).expect("a diff always serializes");
+                result.bind_mut().diff = Json::parse_string(&json).to();
+            }
+            Err(e) => result.bind_mut().fail(&e),
+        }
+        result
     }
 
     /// The chain of `migrations`, with each GDScript `migrate` as a step.

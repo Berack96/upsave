@@ -566,6 +566,7 @@ name = "upsave-godot"
 version = "0.0.0"
 dependencies = [
  "godot",
+ "serde_json",
  "upsave-core",
 ]
 
