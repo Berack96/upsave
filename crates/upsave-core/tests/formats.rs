@@ -4,7 +4,7 @@ use std::io::Read;
 
 use serde::{Deserialize, Serialize};
 use upsave_core::{
-    Compression, Error, Format, Header, Meta, backup_path, decode, encode, read_meta,
+    Compression, Error, Format, Header, Meta, backup_path, decode, encode, read_meta, replace_meta,
     write_with_backups,
 };
 
@@ -97,6 +97,25 @@ fn same_state_round_trips_in_all_formats() {
             assert_eq!(loaded.header, header);
             assert_eq!(loaded.meta, meta());
             assert_eq!(loaded.value, state());
+        }
+    }
+}
+
+#[test]
+fn replace_meta_keeps_the_data_in_all_formats() {
+    let new_meta = Meta {
+        slot_name: "Renamed".into(),
+        ..meta()
+    };
+    for format in formats() {
+        for compression in compressions() {
+            let header = header(format, compression);
+            let bytes = encode(&state(), &meta(), &header).unwrap();
+            assert_eq!(
+                replace_meta(&bytes, &new_meta).unwrap(),
+                encode(&state(), &new_meta, &header).unwrap(),
+                "{format:?} {compression:?}"
+            );
         }
     }
 }

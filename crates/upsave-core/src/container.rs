@@ -144,10 +144,36 @@ pub fn read_meta(mut reader: impl Read) -> Result<(Header, Meta)> {
     Ok((header, decode_meta(&meta)?))
 }
 
-/// Returns the container with `meta` in place of its metadata and the same payload bytes.
+/// Returns the container with `meta` in place of its metadata and the same payload bytes; a text
+/// file keeps the same data.
 pub fn replace_meta(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
+    if !bytes.starts_with(&MAGIC) {
+        return replace_meta_text(bytes, meta);
+    }
     let (header, _, payload) = split(bytes)?;
     assemble(&header, meta, payload)
+}
+
+/// `replace_meta` on a text file: the data is read without its type and written back as it is.
+fn replace_meta_text(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
+    let limits = Limits::default();
+    let header = decode_text::<IgnoredAny>(bytes, &limits)?.header;
+    match header.format {
+        #[cfg(feature = "ron")]
+        Format::Ron => {
+            let data = decode_text::<Box<ron::value::RawValue>>(bytes, &limits)?.value;
+            encode_text(&data, meta, &header)
+        }
+        #[cfg(feature = "toml")]
+        Format::Toml => {
+            let data = decode_text::<toml::Value>(bytes, &limits)?.value;
+            encode_text(&data, meta, &header)
+        }
+        _ => {
+            let data = decode_text::<Box<serde_json::value::RawValue>>(bytes, &limits)?.value;
+            encode_text(&data, meta, &header)
+        }
+    }
 }
 
 /// Keys that encrypt payloads: the current one encrypts the files written, and each key decrypts
