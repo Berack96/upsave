@@ -110,7 +110,9 @@ impl Schema {
 
 impl FieldsDiff {
     fn new(old: &[Field], new: &[Field], destructive: &mut bool) -> FieldsDiff {
-        let find = |fields: &[Field], name: &str| fields.iter().find(|f| f.name == name).cloned();
+        fn find<'a>(fields: &'a [Field], name: &str) -> Option<&'a Field> {
+            fields.iter().find(|f| f.name == name)
+        }
         let mut diff = FieldsDiff::default();
         for field in old {
             match find(new, &field.name) {

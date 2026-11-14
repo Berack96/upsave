@@ -73,7 +73,7 @@ pub struct UpsaveResult {
     /// With `ERR_DESTRUCTIVE_MIGRATION_BLOCKED`: `{"version", "name"}` of each blocked migration.
     #[var]
     destructive: VarArray,
-    /// With `schema_diff`: the differences from the latest snapshot, empty if there are none.
+    /// With `schema_diff`: the differences from the latest snapshot, empty if there are none or on error.
     #[var]
     diff: VarDictionary,
     base: Base<RefCounted>,
