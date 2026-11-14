@@ -187,6 +187,26 @@ fn reformatted_text_still_loads() {
     assert_eq!(decode::<State>(&compact).unwrap().value, state());
 }
 
+#[cfg(feature = "ron")]
+#[test]
+fn ron_digest_covers_names_and_strings_but_not_spacing() {
+    let text = String::from_utf8(
+        encode(&state(), &meta(), &header(Format::Ron, Compression::None)).unwrap(),
+    )
+    .unwrap();
+    for (from, to) in [("Cat(", "Dog("), ("\"Ada\"", "\"A da\"")] {
+        let edited = text.replacen(from, to, 1);
+        assert_ne!(edited, text, "{from} not found");
+        let result = decode::<serde::de::IgnoredAny>(edited.as_bytes());
+        assert!(
+            matches!(result, Err(Error::DigestMismatch)),
+            "{to}: {result:?}"
+        );
+    }
+    let respaced = text.replace("    ", "\t").replacen("Cat(", "Cat (", 1);
+    assert_eq!(decode::<State>(respaced.as_bytes()).unwrap().value, state());
+}
+
 #[cfg(feature = "toml")]
 #[test]
 fn value_the_format_cannot_hold_gives_encode_error() {

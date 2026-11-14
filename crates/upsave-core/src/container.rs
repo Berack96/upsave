@@ -494,11 +494,10 @@ fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loa
 }
 
 /// The `upsave` object of a text document and the canonical text of the document without the
-/// digest, which the digest covers: compact JSON with sorted keys, whatever the format.
+/// digest, which the digest covers: compact JSON with sorted keys, or for RON the text without
+/// spacing.
 fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
     let doc: Result<serde_json::Value> = match format {
-        // shortcut: RON read without its types drops struct and variant names, so the digest does
-        // not cover them; upgrade to a RON-aware canonical form if edits of names must be caught.
         #[cfg(feature = "ron")]
         Format::Ron => deserialize::<ron::Value>(format, text)
             .and_then(|v| serde_json::to_value(v).map_err(|e| Error::Decode(e.to_string()))),
@@ -508,10 +507,40 @@ fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
         return Err(Error::DigestMismatch);
     };
     let upsave = doc.get_mut("upsave").ok_or(Error::WrongMagic)?;
-    let header = serde_json::from_value(upsave.clone()).map_err(|_| Error::WrongMagic)?;
+    let header: TextHeader =
+        serde_json::from_value(upsave.clone()).map_err(|_| Error::WrongMagic)?;
+    // RON read without its types drops struct and variant names, which its own text keeps.
+    #[cfg(feature = "ron")]
+    if format == Format::Ron {
+        let digest = format!("\"{}\"", header.digest);
+        let text = without_spacing(std::str::from_utf8(text).map_err(|_| Error::DigestMismatch)?);
+        return Ok((header, text.replacen(&digest, "\"\"", 1).into_bytes()));
+    }
     upsave.as_object_mut().map(|u| u.remove("digest"));
     let canonical = serde_json::to_vec(&doc).map_err(|e| Error::Encode(e.to_string()))?;
     Ok((header, canonical))
+}
+
+/// `text` without the whitespace outside strings.
+#[cfg(feature = "ron")]
+fn without_spacing(text: &str) -> String {
+    let (mut in_string, mut escaped) = (false, false);
+    text.chars()
+        .filter(|&c| {
+            if !in_string {
+                in_string = c == '"';
+                return !c.is_whitespace();
+            }
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            true
+        })
+        .collect()
 }
 
 fn parse_hash(hex: &str) -> Option<[u8; 16]> {
