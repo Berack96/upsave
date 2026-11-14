@@ -88,6 +88,18 @@ fn derived_schema_of_a_recursive_type() {
 }
 
 #[derive(Saveable)]
+#[allow(dead_code, non_camel_case_types)]
+enum r#Kind {
+    r#Item { r#type: u8 },
+}
+
+#[test]
+fn raw_identifiers_are_saved_without_the_prefix() {
+    let json = r#"{"root":{"ref":"Kind"},"types":{"Kind":{"enum":[{"name":"Item","fields":[{"name":"type","type":"u8"}]}]}}}"#;
+    assert_eq!(Kind::schema().to_json(), json);
+}
+
+#[derive(Saveable)]
 #[allow(dead_code)]
 enum Weapon {
     Sword {

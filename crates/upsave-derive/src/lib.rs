@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::quote;
-use syn::{Data, DeriveInput, GenericArgument, Ident, LitStr, PathArguments, parse_macro_input};
+use syn::ext::IdentExt;
+use syn::{
+    Attribute, Data, DeriveInput, GenericArgument, Ident, LitStr, PathArguments, parse_macro_input,
+};
 use upsave_core::{Field, Schema, Type, TypeDef, Variant};
 
 /// Implements `upsave::Saveable` for a struct or an enum whose fields are `Saveable`.
@@ -38,14 +41,20 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         let message = "Saveable does not support generic types";
         return Err(syn::Error::new_spanned(&input.generics, message));
     }
-    let name = ident.to_string();
+    check_serde(&input.attrs)?;
+    no_upsave(&input.attrs)?;
+    let name = ident.unraw().to_string();
     // The fields of the struct, or of each variant of the enum.
     let groups = match &input.data {
         Data::Struct(data) => vec![(None, fields(&data.fields)?)],
         Data::Enum(data) => data
             .variants
             .iter()
-            .map(|v| Ok((Some(v.ident.to_string()), fields(&v.fields)?)))
+            .map(|v| {
+                check_serde(&v.attrs)?;
+                no_upsave(&v.attrs)?;
+                Ok((Some(v.ident.unraw().to_string()), fields(&v.fields)?))
+            })
             .collect::<syn::Result<_>>()?,
         Data::Union(_) => return Err(syn::Error::new_spanned(ident, "unions are not Saveable")),
     };
@@ -90,6 +99,8 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             fn describe(registry: &mut ::upsave::Registry) -> ::upsave::Type {
                 if !registry.types.contains_key(#name) {
                     // A placeholder first: a recursive type finds itself and stops.
+                    // shortcut: types with the same name in different modules share this entry;
+                    // the schema has one namespace, a path-qualified name would need a format change.
                     let placeholder = ::upsave::TypeDef::Struct(::std::vec::Vec::new());
                     registry.types.insert(#name.into(), placeholder);
                     let def = #def;
@@ -103,10 +114,59 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     })
 }
 
+/// `#[serde(...)]` keys that leave the postcard bytes as the schema describes them.
+const SERDE_SAFE: [&str; 10] = [
+    "rename",
+    "rename_all",
+    "rename_all_fields",
+    "alias",
+    "default",
+    "deny_unknown_fields",
+    "bound",
+    "borrow",
+    "crate",
+    "expecting",
+];
+
+/// Rejects the `#[serde(...)]` keys that change the layout: the schema would not match the bytes.
+fn check_serde(attrs: &[Attribute]) -> syn::Result<()> {
+    for attr in attrs.iter().filter(|a| a.path().is_ident("serde")) {
+        let mut at_key = true;
+        for token in attr.meta.require_list()?.tokens.clone() {
+            match token {
+                proc_macro2::TokenTree::Ident(key) if at_key => {
+                    if !SERDE_SAFE.contains(&key.to_string().as_str()) {
+                        let message = format!(
+                            "`#[serde({key})]` changes the saved data: not supported by Saveable"
+                        );
+                        return Err(syn::Error::new_spanned(key, message));
+                    }
+                    at_key = false;
+                }
+                proc_macro2::TokenTree::Punct(p) if p.as_char() == ',' => at_key = true,
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `#[upsave(...)]` goes on fields only.
+fn no_upsave(attrs: &[Attribute]) -> syn::Result<()> {
+    match attrs.iter().find(|a| a.path().is_ident("upsave")) {
+        Some(attr) => Err(syn::Error::new_spanned(
+            attr,
+            "`#[upsave(...)]` goes on fields only",
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Named fields keep their name, tuple fields are `"0"`, `"1"`…
 fn fields(fields: &syn::Fields) -> syn::Result<Vec<Desc>> {
     let mut descs = Vec::new();
     for (i, field) in fields.iter().enumerate() {
+        check_serde(&field.attrs)?;
         let mut renamed_from = None;
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("upsave")) {
             attr.parse_nested_meta(|meta| {
@@ -118,7 +178,7 @@ fn fields(fields: &syn::Fields) -> syn::Result<Vec<Desc>> {
             })?;
         }
         let name = match &field.ident {
-            Some(ident) => ident.to_string(),
+            Some(ident) => ident.unraw().to_string(),
             None => i.to_string(),
         };
         descs.push(Desc {
@@ -199,6 +259,8 @@ fn check_snapshot(ident: &Ident, def: &TypeDef) -> syn::Result<Tokens> {
     else {
         return Ok(Tokens::new());
     };
+    // shortcut: only the latest `schema.json` is tracked, so a newer migration folder is noticed
+    // at the next recompile; the `build.rs` of `upsave init` will rerun on new folders.
     // Folders are `NNNN_name`: the latest sorts last.
     let latest = fs::read_dir(&dir)
         .into_iter()
@@ -216,11 +278,16 @@ fn check_snapshot(ident: &Ident, def: &TypeDef) -> syn::Result<Tokens> {
         .and_then(|json| Schema::from_json(&json).map_err(|e| e.to_string()))
         .map_err(|e| error(format!("{}: {e}", path.display())))?;
 
-    let name = ident.to_string();
-    if snapshot.types.get(&name) != Some(def) {
-        let version = latest.file_name().unwrap_or_default().to_string_lossy();
+    let name = ident.unraw().to_string();
+    let version = latest.file_name().unwrap_or_default().to_string_lossy();
+    let problem = match snapshot.types.get(&name) {
+        None => "is not in",
+        Some(snapshot) if snapshot != def => "differs from",
+        Some(_) => "",
+    };
+    if !problem.is_empty() {
         return Err(error(format!(
-            "`{name}` differs from the snapshot {version}: schema changed, run `upsave makemigrations`"
+            "`{name}` {problem} the snapshot {version}: schema changed, run `upsave makemigrations`"
         )));
     }
     let path = path.canonicalize().unwrap_or(path);
