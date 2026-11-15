@@ -19,7 +19,8 @@ use upsave_core::{Field, Schema, Type, TypeDef, Variant};
 ///
 /// When a folder `upsave/migrations` is found going up from the source file to its package root,
 /// the type must match its definition in the `schema.json` of the latest migration there:
-/// otherwise compilation fails with "schema changed, run `upsave makemigrations`".
+/// otherwise compilation fails with "schema changed, run `upsave makemigrations`". The check is
+/// off while the environment variable `UPSAVE_MAKEMIGRATIONS` is set.
 #[proc_macro_derive(Saveable, attributes(upsave))]
 pub fn derive_saveable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -145,8 +146,8 @@ fn expand_migrations(dir: &LitStr) -> syn::Result<Tokens> {
     let error = |message: String| syn::Error::new_spanned(dir, message);
     let root = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| error(e.to_string()))?;
     let path = Path::new(&root).join(dir.value());
-    // shortcut: only the files of the existing folders are tracked, so a new folder is noticed at
-    // the next recompile; the `build.rs` of `upsave init` reruns on new folders.
+    // Only the files of the existing folders are tracked: a new folder is noticed through the
+    // `build.rs` of `upsave init`.
     let mut folders: Vec<PathBuf> = fs::read_dir(&path)
         .map_err(|e| error(format!("{}: {e}", path.display())))?
         .filter_map(|entry| Some(entry.ok()?.path()))
@@ -426,15 +427,18 @@ fn type_of(ty: &syn::Type) -> Type {
 /// Compares `def` with the type in the latest snapshot, if the package has one, and includes the
 /// snapshot so that cargo recompiles when it changes.
 fn check_snapshot(ident: &Ident, def: &TypeDef) -> syn::Result<Tokens> {
+    // `upsave makemigrations` compiles the changed type to read its schema.
+    if std::env::var_os("UPSAVE_MAKEMIGRATIONS").is_some() {
+        return Ok(Tokens::new());
+    }
     let Some(dir) = proc_macro::Span::call_site()
         .local_file()
         .and_then(|file| migrations_dir(&file))
     else {
         return Ok(Tokens::new());
     };
-    // shortcut: only the latest `schema.json` is tracked, so a newer migration folder is noticed
-    // at the next recompile; the `build.rs` of `upsave init` will rerun on new folders.
-    // Folders are `NNNN_name`: the latest sorts last.
+    // Only the latest `schema.json` is tracked: a newer migration folder is noticed through the
+    // `build.rs` of `upsave init`. Folders are `NNNN_name`: the latest sorts last.
     let latest = fs::read_dir(&dir)
         .into_iter()
         .flatten()

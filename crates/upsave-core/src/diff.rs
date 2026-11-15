@@ -195,7 +195,7 @@ impl TypeChange {
 
 /// Whether every value of `old` is also a value of `new`. A reference to the same named type is
 /// compatible: the changes of that type are reported on their own.
-fn compatible(old: &Type, new: &Type) -> bool {
+pub fn compatible(old: &Type, new: &Type) -> bool {
     use Type::*;
     match (old, new) {
         _ if old == new => true,

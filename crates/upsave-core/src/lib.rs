@@ -12,11 +12,11 @@ mod value;
 
 pub use container::{
     CONTAINER_VERSION, Compression, DEFAULT_MAX_PAYLOAD, Format, HEADER_LEN, Header, Limits,
-    Loaded, MAGIC, Meta, decode, decode_with, encode, read_meta, replace_meta,
+    Loaded, MAGIC, Meta, decode, decode_with, encode, read_meta, replace_meta, verify,
 };
 #[cfg(feature = "encrypt")]
 pub use container::{KeyRing, decode_encrypted, encode_encrypted, replace_meta_encrypted};
-pub use diff::{FieldsDiff, SchemaDiff, TypeChange, TypeDiff, VariantsDiff};
+pub use diff::{FieldsDiff, SchemaDiff, TypeChange, TypeDiff, VariantsDiff, compatible};
 pub use error::{Error, Result};
 pub use file::{
     Source, backup_path, load_or_recover, load_or_recover_with, save_meta, write_atomic,
@@ -26,8 +26,8 @@ pub use file::{
 pub use file::{load_or_recover_encrypted, save_meta_encrypted};
 pub use frozen::{Frozen, migrate_frozen, take_field};
 pub use migrate::{
-    LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic, load_dynamic,
-    version_backup_path,
+    FolderReport, LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic,
+    load_dynamic, migrate_folder, version_backup_path,
 };
 pub use saveable::{Registry, Rename, Saveable, decode_saveable, encode_saveable, load_saveable};
 pub use schema::{Field, Schema, Type, TypeDef, Variant};

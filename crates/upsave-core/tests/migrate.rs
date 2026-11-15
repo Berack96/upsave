@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use upsave_core::{
     Compression, Error, Header, Limits, LoadOptions, Meta, Migration, Migrations, Schema, Value,
-    decode, decode_dynamic, encode, encode_dynamic, load_dynamic, version_backup_path,
+    decode, decode_dynamic, encode, encode_dynamic, load_dynamic, migrate_folder,
+    version_backup_path,
 };
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -445,4 +446,62 @@ fn decode_dynamic_limits_the_memory_of_the_values() {
         matches!(result, Err(Error::PayloadTooLarge { limit }) if limit == upsave_core::DEFAULT_MAX_PAYLOAD),
         "{result:?}"
     );
+}
+
+/// A folder with a v1 save, a v3 save, a backup and a file that is not a save.
+fn saves() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let v3 = encode_dynamic(&v3_value(), &meta(), Compression::Fast, &chain(&[1, 2, 3])).unwrap();
+    fs::write(dir.path().join("a.sav"), v1_file()).unwrap();
+    fs::write(dir.path().join("b.sav"), v3).unwrap();
+    fs::write(dir.path().join("a.sav.bak1"), v1_file()).unwrap();
+    fs::write(dir.path().join("notes.txt"), "not a save").unwrap();
+    dir
+}
+
+#[test]
+fn migrate_folder_in_a_dry_run_writes_nothing() {
+    let dir = saves();
+    let report = migrate_folder(dir.path(), &chain(&[1, 2, 3]), &allow(), true).unwrap();
+    assert_eq!(report.migrated, [(dir.path().join("a.sav"), 1)]);
+    assert_eq!(report.up_to_date, [dir.path().join("b.sav")]);
+    assert!(report.failed.is_empty(), "notes.txt is not a save");
+    assert_eq!(fs::read(dir.path().join("a.sav")).unwrap(), v1_file());
+    assert_eq!(
+        names(dir.path()),
+        ["a.sav", "a.sav.bak1", "b.sav", "notes.txt"]
+    );
+    let text = report.to_string();
+    assert!(text.contains("a.sav: version 1 -> 3"), "{text}");
+}
+
+#[test]
+fn migrate_folder_rewrites_the_old_saves_with_a_backup() {
+    let dir = saves();
+    let migrations = chain(&[1, 2, 3]);
+    migrate_folder(dir.path(), &migrations, &allow(), false).unwrap();
+    assert_eq!(
+        names(dir.path()),
+        ["a.sav", "a.sav.bak1", "a.sav.v1.bak", "b.sav", "notes.txt"]
+    );
+    let migrated = fs::read(dir.path().join("a.sav")).unwrap();
+    assert_eq!(
+        decode::<PlayerV3>(&migrated).unwrap().header.schema_version,
+        3
+    );
+    let again = migrate_folder(dir.path(), &migrations, &allow(), false).unwrap();
+    assert!(again.migrated.is_empty());
+}
+
+#[test]
+fn migrate_folder_reports_a_blocked_save() {
+    let dir = saves();
+    let options = LoadOptions::default();
+    let report = migrate_folder(dir.path(), &chain(&[1, 2, 3]), &options, false).unwrap();
+    assert!(report.migrated.is_empty());
+    assert!(matches!(
+        report.failed[0],
+        (ref path, Error::DestructiveMigrationBlocked { .. }) if path.ends_with("a.sav")
+    ));
+    assert_eq!(fs::read(dir.path().join("a.sav")).unwrap(), v1_file());
 }
