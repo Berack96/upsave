@@ -301,8 +301,9 @@ fn seal(header: &Header, meta: &Meta, payload: &[u8], keys: &KeyRing) -> Result<
     Ok(with_crc(bytes))
 }
 
-/// Checks the integrity of a file without decoding its state.
-pub(crate) fn verify(bytes: &[u8]) -> Result<()> {
+/// Checks the integrity of a file without decoding its state; of an encrypted file, only the
+/// header.
+pub fn verify(bytes: &[u8]) -> Result<()> {
     if bytes.starts_with(&MAGIC) {
         match split(bytes) {
             // Without the key only the header can be checked.

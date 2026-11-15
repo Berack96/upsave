@@ -1,0 +1,176 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use upsave_core::{Compression, Meta, Migration, Migrations, Schema, Value, encode_dynamic};
+
+fn repo(path: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path)
+}
+
+fn upsave(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_upsave"))
+        .args(args)
+        .current_dir(dir)
+        // The test packages share one target folder, apart from the workspace's.
+        .env("CARGO_TARGET_DIR", repo("target/cli-tests"))
+        .output()
+        .unwrap()
+}
+
+fn stdout(output: &Output) -> String {
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{text}\n{errors}");
+    text
+}
+
+#[test]
+fn inspect_prints_header_and_metadata() {
+    let golden = repo("tests/golden/v1-player.sav");
+    let text = stdout(&upsave(
+        Path::new("."),
+        &["inspect", golden.to_str().unwrap()],
+    ));
+    assert!(text.contains("schema version: 1"), "{text}");
+    assert!(text.contains("compression: Fast"), "{text}");
+    assert!(text.contains("slot name: Slot 1"), "{text}");
+}
+
+#[test]
+fn verify_checks_the_digest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot1.sav");
+    let mut bytes = fs::read(repo("tests/golden/v1-player.sav")).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    stdout(&upsave(dir.path(), &["verify", "slot1.sav"]));
+
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, &bytes).unwrap();
+    let output = upsave(dir.path(), &["verify", "slot1.sav"]);
+    assert!(!output.status.success());
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("corrupted"), "{errors}");
+}
+
+#[test]
+fn an_unknown_command_prints_the_usage() {
+    let output = upsave(Path::new("."), &["frobnicate"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("makemigrations"));
+}
+
+const V1: &str = "
+#[derive(upsave::Saveable)]
+pub struct Player {
+    pub name: String,
+    pub hp: i32,
+    pub legacy_score: u32,
+}
+";
+
+const V2: &str = "
+#[derive(upsave::Saveable)]
+pub struct Player {
+    pub name: String,
+    pub hp: i64,
+    pub inventory: Vec<u32>,
+}
+";
+
+/// A package `game` whose saved type is `game::Player`.
+fn game() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let upsave = repo("crates/upsave").canonicalize().unwrap();
+    let manifest = format!(
+        "[package]\nname = \"game\"\nedition = \"2024\"\n\n[dependencies]\nupsave = {{ path = {:?} }}\n",
+        upsave.to_str().unwrap()
+    );
+    fs::write(dir.path().join("Cargo.toml"), manifest).unwrap();
+    // The versions of the workspace: no registry lookup.
+    fs::copy(repo("Cargo.lock"), dir.path().join("Cargo.lock")).unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/lib.rs"), V1).unwrap();
+    dir
+}
+
+/// A save of version 1 of `game`.
+fn v1_save(game: &Path, name: &str) -> Vec<u8> {
+    let json = fs::read_to_string(game.join("upsave/migrations/0001_init/schema.json")).unwrap();
+    let v1 = Migrations::new(vec![Migration {
+        version: 1,
+        name: "init".into(),
+        schema: Schema::from_json(&json).unwrap(),
+        destructive: false,
+        migrate: None,
+    }])
+    .unwrap();
+    let player = Value::Struct(
+        [
+            ("name".to_string(), Value::String(name.into())),
+            ("hp".to_string(), Value::Int(30)),
+            ("legacy_score".to_string(), Value::UInt(7)),
+        ]
+        .into(),
+    );
+    encode_dynamic(&player, &Meta::default(), Compression::Fast, &v1).unwrap()
+}
+
+#[test]
+fn makemigrations_and_migrate_on_a_package() {
+    let dir = game();
+    let game = dir.path();
+    stdout(&upsave(game, &["init", "game::Player"]));
+    assert!(game.join("upsave/migrations").is_dir());
+    assert!(game.join("build.rs").is_file());
+    assert!(game.join("tests/upsave.rs").is_file());
+
+    stdout(&upsave(game, &["makemigrations"]));
+    let init = game.join("upsave/migrations/0001_init");
+    assert!(init.join("schema.json").is_file());
+    assert!(!init.join("migration.rs").exists());
+    let text = stdout(&upsave(game, &["makemigrations"]));
+    assert!(text.contains("No changes"), "{text}");
+
+    // A field added, one removed and one widened.
+    fs::write(game.join("src/lib.rs"), V2).unwrap();
+    stdout(&upsave(game, &["makemigrations", "add_inventory"]));
+    let step = game.join("upsave/migrations/0002_add_inventory");
+    let migration = fs::read_to_string(step.join("migration.rs")).unwrap();
+    assert!(
+        migration.contains("pub const DESTRUCTIVE: bool = true;"),
+        "{migration}"
+    );
+    assert!(migration.contains("hp: old.hp.into(),"), "{migration}");
+    assert!(
+        migration.contains("inventory: Default::default(), // TODO"),
+        "{migration}"
+    );
+
+    let saves = game.join("saves");
+    fs::create_dir(&saves).unwrap();
+    let (ada, bob) = (v1_save(game, "Ada"), v1_save(game, "Bob"));
+    fs::write(saves.join("ada.sav"), &ada).unwrap();
+    fs::write(saves.join("bob.sav"), &bob).unwrap();
+
+    let text = stdout(&upsave(
+        game,
+        &["migrate", "saves", "--dry-run", "--allow-destructive"],
+    ));
+    assert!(text.contains("ada.sav: version 1 -> 2"), "{text}");
+    assert!(text.contains("bob.sav: version 1 -> 2"), "{text}");
+    assert_eq!(fs::read(saves.join("ada.sav")).unwrap(), ada);
+    assert_eq!(fs::read_dir(&saves).unwrap().count(), 2, "no backups");
+
+    let output = upsave(game, &["migrate", "saves"]);
+    assert!(!output.status.success(), "destructive without the flag");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("loses data"));
+    assert_eq!(fs::read(saves.join("ada.sav")).unwrap(), ada);
+
+    stdout(&upsave(game, &["migrate", "saves", "--allow-destructive"]));
+    assert_eq!(fs::read(saves.join("ada.sav.v1.bak")).unwrap(), ada);
+    let text = stdout(&upsave(game, &["inspect", "saves/ada.sav"]));
+    assert!(text.contains("schema version: 2"), "{text}");
+}
