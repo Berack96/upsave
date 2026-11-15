@@ -65,15 +65,36 @@ pub fn load_or_recover_with<T: DeserializeOwned>(
     backups: u32,
     limits: &Limits,
 ) -> Result<(Loaded<T>, Source)> {
-    let path = path.as_ref();
-    let error = match load(path, limits) {
+    recover(path.as_ref(), backups, |bytes| decode_with(bytes, limits))
+}
+
+/// `load_or_recover_with` that also reads the files encrypted with one of `keys`.
+#[cfg(feature = "encrypt")]
+pub fn load_or_recover_encrypted<T: DeserializeOwned>(
+    path: impl AsRef<Path>,
+    backups: u32,
+    keys: &crate::KeyRing,
+    limits: &Limits,
+) -> Result<(Loaded<T>, Source)> {
+    recover(path.as_ref(), backups, |bytes| {
+        crate::decode_encrypted(bytes, keys, limits)
+    })
+}
+
+fn recover<T>(
+    path: &Path,
+    backups: u32,
+    decode: impl Fn(&[u8]) -> Result<Loaded<T>>,
+) -> Result<(Loaded<T>, Source)> {
+    let load = |path: &Path| decode(&fs::read(path)?);
+    let error = match load(path) {
         Ok(loaded) => return Ok((loaded, Source::Main)),
         // Not corruption: a backup would silently roll the player back.
         Err(error @ Error::PayloadTooLarge { .. }) => return Err(error),
         Err(error) => error,
     };
     for n in 1..=backups {
-        if let Ok(loaded) = load(&backup_path(path, n), limits) {
+        if let Ok(loaded) = load(&backup_path(path, n)) {
             return Ok((loaded, Source::Backup(n)));
         }
     }
@@ -98,10 +119,6 @@ pub fn save_meta_encrypted(
     let path = path.as_ref();
     let bytes = crate::replace_meta_encrypted(&fs::read(path)?, meta, keys)?;
     write_atomic(path, &bytes)
-}
-
-fn load<T: DeserializeOwned>(path: &Path, limits: &Limits) -> Result<Loaded<T>> {
-    decode_with(&fs::read(path)?, limits)
 }
 
 /// `write_atomic` with the content written by `write`, so tests can interrupt it.

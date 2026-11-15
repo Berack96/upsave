@@ -144,10 +144,36 @@ pub fn read_meta(mut reader: impl Read) -> Result<(Header, Meta)> {
     Ok((header, decode_meta(&meta)?))
 }
 
-/// Returns the container with `meta` in place of its metadata and the same payload bytes.
+/// Returns the container with `meta` in place of its metadata and the same payload bytes; a text
+/// file keeps the same data.
 pub fn replace_meta(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
+    if !bytes.starts_with(&MAGIC) {
+        return replace_meta_text(bytes, meta);
+    }
     let (header, _, payload) = split(bytes)?;
     assemble(&header, meta, payload)
+}
+
+/// `replace_meta` on a text file: the data is read without its type and written back as it is.
+fn replace_meta_text(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
+    let limits = Limits::default();
+    let header = decode_text::<IgnoredAny>(bytes, &limits)?.header;
+    match header.format {
+        #[cfg(feature = "ron")]
+        Format::Ron => {
+            let data = decode_text::<Box<ron::value::RawValue>>(bytes, &limits)?.value;
+            encode_text(&data, meta, &header)
+        }
+        #[cfg(feature = "toml")]
+        Format::Toml => {
+            let data = decode_text::<toml::Value>(bytes, &limits)?.value;
+            encode_text(&data, meta, &header)
+        }
+        _ => {
+            let data = decode_text::<Box<serde_json::value::RawValue>>(bytes, &limits)?.value;
+            encode_text(&data, meta, &header)
+        }
+    }
 }
 
 /// Keys that encrypt payloads: the current one encrypts the files written, and each key decrypts
@@ -468,11 +494,10 @@ fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loa
 }
 
 /// The `upsave` object of a text document and the canonical text of the document without the
-/// digest, which the digest covers: compact JSON with sorted keys, whatever the format.
+/// digest, which the digest covers: compact JSON with sorted keys, or for RON the text without
+/// spacing.
 fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
     let doc: Result<serde_json::Value> = match format {
-        // shortcut: RON read without its types drops struct and variant names, so the digest does
-        // not cover them; upgrade to a RON-aware canonical form if edits of names must be caught.
         #[cfg(feature = "ron")]
         Format::Ron => deserialize::<ron::Value>(format, text)
             .and_then(|v| serde_json::to_value(v).map_err(|e| Error::Decode(e.to_string()))),
@@ -482,10 +507,40 @@ fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
         return Err(Error::DigestMismatch);
     };
     let upsave = doc.get_mut("upsave").ok_or(Error::WrongMagic)?;
-    let header = serde_json::from_value(upsave.clone()).map_err(|_| Error::WrongMagic)?;
+    let header: TextHeader =
+        serde_json::from_value(upsave.clone()).map_err(|_| Error::WrongMagic)?;
+    // RON read without its types drops struct and variant names, which its own text keeps.
+    #[cfg(feature = "ron")]
+    if format == Format::Ron {
+        let digest = format!("\"{}\"", header.digest);
+        let text = without_spacing(std::str::from_utf8(text).map_err(|_| Error::DigestMismatch)?);
+        return Ok((header, text.replacen(&digest, "\"\"", 1).into_bytes()));
+    }
     upsave.as_object_mut().map(|u| u.remove("digest"));
     let canonical = serde_json::to_vec(&doc).map_err(|e| Error::Encode(e.to_string()))?;
     Ok((header, canonical))
+}
+
+/// `text` without the whitespace outside strings and chars.
+#[cfg(feature = "ron")]
+fn without_spacing(text: &str) -> String {
+    let (mut quote, mut escaped) = (None, false);
+    text.chars()
+        .filter(|&c| {
+            let Some(open) = quote else {
+                quote = Some(c).filter(|c| matches!(c, '"' | '\''));
+                return !c.is_whitespace();
+            };
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == open {
+                quote = None;
+            }
+            true
+        })
+        .collect()
 }
 
 fn parse_hash(hex: &str) -> Option<[u8; 16]> {
