@@ -465,8 +465,7 @@ fn migrate_folder_in_a_dry_run_writes_nothing() {
     let report = migrate_folder(dir.path(), &chain(&[1, 2, 3]), &allow(), true).unwrap();
     assert_eq!(report.migrated, [(dir.path().join("a.sav"), 1)]);
     assert_eq!(report.up_to_date, [dir.path().join("b.sav")]);
-    assert_eq!(report.failed.len(), 1);
-    assert_eq!(report.failed[0].0, dir.path().join("notes.txt"));
+    assert!(report.failed.is_empty(), "notes.txt is not a save");
     assert_eq!(fs::read(dir.path().join("a.sav")).unwrap(), v1_file());
     assert_eq!(
         names(dir.path()),

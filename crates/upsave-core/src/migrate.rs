@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::container::{decode_payload, encode_payload};
 use crate::{
-    Compression, Error, Format, Header, Limits, Loaded, Meta, Result, Schema, Value,
+    Compression, Error, Format, Header, Limits, Loaded, MAGIC, Meta, Result, Schema, Value,
     decode_value_with, encode_value, write_atomic,
 };
 
@@ -187,7 +187,7 @@ pub struct FolderReport {
 }
 
 /// Brings every save in `dir` to the latest version with `load_dynamic`, rewriting it after the
-/// backup of its version; backups (`.bak…`) are skipped. A dry run only decodes and migrates in
+/// backup of its version; backups (`.bak…`) and files that are not binary saves are skipped. A dry run only decodes and migrates in
 /// memory.
 pub fn migrate_folder(
     dir: impl AsRef<Path>,
@@ -217,10 +217,16 @@ pub fn migrate_folder(
         ..*options
     };
     for path in paths {
+        let bytes = match fs::read(&path) {
+            Ok(bytes) if !bytes.starts_with(&MAGIC) => continue,
+            Ok(bytes) => bytes,
+            Err(e) => {
+                report.failed.push((path, e.into()));
+                continue;
+            }
+        };
         let loaded = match dry_run {
-            true => fs::read(&path)
-                .map_err(Error::from)
-                .and_then(|bytes| decode_dynamic(&bytes, migrations, options)),
+            true => decode_dynamic(&bytes, migrations, options),
             false => load_dynamic(&path, migrations, &rewrite),
         };
         match loaded {

@@ -302,16 +302,16 @@ fn seal(header: &Header, meta: &Meta, payload: &[u8], keys: &KeyRing) -> Result<
 }
 
 /// Checks the integrity of a file without decoding its state; of an encrypted file, only the
-/// header.
-pub fn verify(bytes: &[u8]) -> Result<()> {
+/// header. Returns whether the content was checked too.
+pub fn verify(bytes: &[u8]) -> Result<bool> {
     if bytes.starts_with(&MAGIC) {
         match split(bytes) {
             // Without the key only the header can be checked.
-            Err(Error::DecryptFailed) => Ok(()),
-            result => result.map(drop),
+            Err(Error::DecryptFailed) => Ok(false),
+            result => result.map(|_| true),
         }
     } else {
-        decode_text::<IgnoredAny>(bytes, &Limits::default()).map(drop)
+        decode_text::<IgnoredAny>(bytes, &Limits::default()).map(|_| true)
     }
 }
 
