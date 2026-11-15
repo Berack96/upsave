@@ -75,8 +75,9 @@ uncompressed file is readable in an editor:
 `digest` is the xxh3-64 of the canonical text of the document without `digest`: the document read
 without its types and written as compact JSON with sorted keys, so it covers the other fields of
 `upsave` too. Formatting changes do not alter it.
-RON read without its types loses struct and enum variant names, so in RON the digest does not
-cover them.
+RON read without its types loses struct and enum variant names, so in RON the canonical text is
+the RON text itself without the whitespace outside strings and chars: only spacing changes do not
+alter it, comments do.
 
 With compression, the whole document is compressed in the standard frame of the compressor. The
 reader recognizes the file from its first bytes: `UPSV` is the container, the LZ4 frame
@@ -116,7 +117,8 @@ The slot list reads only the header and the metadata (`read_meta`): it checks `h
 the digest, which needs the payload.
 
 Replacing the metadata (`replace_meta`, `save_meta` on a file) writes the same payload bytes behind
-the new header and metadata, with the digest computed again. On an encrypted file
+the new header and metadata, with the digest computed again; a text document keeps the same data,
+read without its types. On an encrypted file
 (`replace_meta_encrypted`, `save_meta_encrypted`) the payload is decrypted and encrypted again with a
 new nonce and the current key of the ring; a file not encrypted gives `DecryptFailed`.
 
@@ -185,7 +187,8 @@ then writes the file again at the latest version, with the same compression and 
   fails the checks is not kept as a backup; of an encrypted file, without the key, only the header
   is checked.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
-  in order and returns the first one that loads. A file over the size limit is not replaced by a
+  in order and returns the first one that loads; `load_or_recover_encrypted` does the same with a
+  key ring, for encrypted files. A file over the size limit is not replaced by a
   backup: it gives `PayloadTooLarge`.
 
 ## Golden files

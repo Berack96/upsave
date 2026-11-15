@@ -28,6 +28,8 @@ func _ready() -> void:
 	_timer.timeout.connect(save_now)
 	add_child(_timer)
 	_restart_timer()
+	# The root leaves the tree only when the game quits, also through `SceneTree.quit()`.
+	get_tree().root.tree_exiting.connect(_on_quit)
 
 
 func _enter_tree() -> void:
@@ -42,9 +44,7 @@ func _exit_tree() -> void:
 
 
 func _notification(what: int) -> void:
-	if (what == NOTIFICATION_WM_CLOSE_REQUEST and on_quit) or (
-		what == NOTIFICATION_APPLICATION_PAUSED and on_pause
-	):
+	if what == NOTIFICATION_APPLICATION_PAUSED and on_pause:
 		save_now()
 
 
@@ -55,6 +55,11 @@ func save_now() -> UpsaveResult:
 	var result := slots.save(slot, data, meta)
 	saved.emit(result)
 	return result
+
+
+func _on_quit() -> void:
+	if on_quit:
+		save_now()
 
 
 func _on_scene_changed() -> void:

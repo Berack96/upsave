@@ -4,9 +4,9 @@ use std::fs;
 
 use serde::{Deserialize, Serialize};
 use upsave_core::{
-    Compression, Error, Format, Header, KeyRing, Limits, Meta, backup_path, decode,
-    decode_encrypted, encode, encode_encrypted, read_meta, replace_meta, replace_meta_encrypted,
-    save_meta_encrypted, write_with_backups,
+    Compression, Error, Format, Header, KeyRing, Limits, Meta, Source, backup_path, decode,
+    decode_encrypted, encode, encode_encrypted, load_or_recover_encrypted, read_meta, replace_meta,
+    replace_meta_encrypted, save_meta_encrypted, write_with_backups,
 };
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -228,4 +228,21 @@ fn encrypted_file_is_kept_as_backup() {
     write_with_backups(&path, &first, 1).unwrap();
     write_with_backups(&path, &file(), 1).unwrap();
     assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), first);
+}
+
+#[test]
+fn corrupted_encrypted_file_is_recovered_from_its_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot1.sav");
+    write_with_backups(&path, &file(), 1).unwrap();
+    write_with_backups(&path, &file(), 1).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    fs::write(&path, bytes).unwrap();
+
+    let (loaded, source) =
+        load_or_recover_encrypted::<State>(&path, 1, &keys(), &Limits::default()).unwrap();
+    assert_eq!(source, Source::Backup(1));
+    assert_eq!(loaded.value, state());
 }

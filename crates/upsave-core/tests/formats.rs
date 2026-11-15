@@ -4,7 +4,7 @@ use std::io::Read;
 
 use serde::{Deserialize, Serialize};
 use upsave_core::{
-    Compression, Error, Format, Header, Meta, backup_path, decode, encode, read_meta,
+    Compression, Error, Format, Header, Meta, backup_path, decode, encode, read_meta, replace_meta,
     write_with_backups,
 };
 
@@ -102,6 +102,25 @@ fn same_state_round_trips_in_all_formats() {
 }
 
 #[test]
+fn replace_meta_keeps_the_data_in_all_formats() {
+    let new_meta = Meta {
+        slot_name: "Renamed".into(),
+        ..meta()
+    };
+    for format in formats() {
+        for compression in compressions() {
+            let header = header(format, compression);
+            let bytes = encode(&state(), &meta(), &header).unwrap();
+            assert_eq!(
+                replace_meta(&bytes, &new_meta).unwrap(),
+                encode(&state(), &new_meta, &header).unwrap(),
+                "{format:?} {compression:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn encode_is_deterministic_in_all_formats() {
     for format in formats() {
         let header = header(format, Compression::Fast);
@@ -166,6 +185,43 @@ fn reformatted_text_still_loads() {
     let doc: serde_json::Value = serde_json::from_slice(&json(Compression::None)).unwrap();
     let compact = serde_json::to_vec(&doc).unwrap();
     assert_eq!(decode::<State>(&compact).unwrap().value, state());
+}
+
+#[cfg(feature = "ron")]
+#[test]
+fn ron_digest_covers_names_and_strings_but_not_spacing() {
+    let text = String::from_utf8(
+        encode(&state(), &meta(), &header(Format::Ron, Compression::None)).unwrap(),
+    )
+    .unwrap();
+    for (from, to) in [("Cat(", "Dog("), ("\"Ada\"", "\"A da\"")] {
+        let edited = text.replacen(from, to, 1);
+        assert_ne!(edited, text, "{from} not found");
+        let result = decode::<serde::de::IgnoredAny>(edited.as_bytes());
+        assert!(
+            matches!(result, Err(Error::DigestMismatch)),
+            "{to}: {result:?}"
+        );
+    }
+    let respaced = text.replace("    ", "\t").replacen("Cat(", "Cat (", 1);
+    assert_eq!(decode::<State>(respaced.as_bytes()).unwrap().value, state());
+}
+
+#[cfg(feature = "ron")]
+#[test]
+fn ron_digest_reads_a_quote_char_as_a_char() {
+    let value = ('"', "a b".to_string());
+    let header = header(Format::Ron, Compression::None);
+    let text = String::from_utf8(encode(&value, &meta(), &header).unwrap()).unwrap();
+    let respaced = text.replace("    ", "\t");
+    assert_ne!(respaced, text);
+    assert_eq!(
+        decode::<(char, String)>(respaced.as_bytes()).unwrap().value,
+        value
+    );
+    let edited = text.replacen("a b", "a  b", 1);
+    let result = decode::<(char, String)>(edited.as_bytes());
+    assert!(matches!(result, Err(Error::DigestMismatch)), "{result:?}");
 }
 
 #[cfg(feature = "toml")]
