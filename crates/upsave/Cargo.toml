@@ -13,4 +13,5 @@ upsave-derive = { version = "0.0.0", path = "../upsave-derive" }
 
 [dev-dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
+tempfile = "3.27.0"
 trybuild = "1.0.122"

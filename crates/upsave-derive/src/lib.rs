@@ -28,6 +28,179 @@ pub fn derive_saveable(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Implements `upsave::Frozen` for a struct or an enum whose fields are `Frozen`: the type of a
+/// past version that migrations written in Rust convert from and to.
+#[proc_macro_derive(Frozen)]
+pub fn derive_frozen(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    expand_frozen(&input)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn expand_frozen(input: &DeriveInput) -> syn::Result<Tokens> {
+    let ident = &input.ident;
+    if !input.generics.params.is_empty() {
+        let message = "Frozen does not support generic types";
+        return Err(syn::Error::new_spanned(&input.generics, message));
+    }
+    let (from, into) = match &input.data {
+        Data::Struct(data) => {
+            let (take, pattern, map) = frozen_shape(quote!(Self), &data.fields);
+            (
+                quote!(match value {
+                    ::upsave::Value::Struct(mut fields) => {
+                        #take
+                        ::std::result::Result::Ok(#pattern)
+                    }
+                    other => ::std::result::Result::Err(::std::format!("expected a struct, got {other:?}")),
+                }),
+                quote!({
+                    let #pattern = self;
+                    ::upsave::Value::Struct(#map)
+                }),
+            )
+        }
+        Data::Enum(data) => {
+            let (mut from, mut into) = (Vec::new(), Vec::new());
+            for variant in &data.variants {
+                let (v, name) = (&variant.ident, variant.ident.unraw().to_string());
+                let (take, pattern, map) = frozen_shape(quote!(Self::#v), &variant.fields);
+                from.push(quote!(#name => { #take ::std::result::Result::Ok(#pattern) }));
+                into.push(quote!(#pattern => ::upsave::Value::Enum {
+                    variant: ::std::string::String::from(#name),
+                    fields: #map,
+                }));
+            }
+            (
+                quote!(match value {
+                    ::upsave::Value::Enum { variant, mut fields } => match variant.as_str() {
+                        #(#from,)*
+                        other => ::std::result::Result::Err(::std::format!("unknown variant {other}")),
+                    },
+                    other => ::std::result::Result::Err(::std::format!("expected an enum, got {other:?}")),
+                }),
+                quote!(match self { #(#into,)* }),
+            )
+        }
+        Data::Union(_) => return Err(syn::Error::new_spanned(ident, "unions are not Frozen")),
+    };
+    Ok(quote! {
+        impl ::upsave::Frozen for #ident {
+            #[allow(unused_mut, unused_variables)]
+            fn from_value(value: ::upsave::Value) -> ::std::result::Result<Self, ::std::string::String> {
+                #from
+            }
+            fn into_value(self) -> ::upsave::Value {
+                #into
+            }
+        }
+    })
+}
+
+/// For `fields` of the struct or variant at `path`: the statements that take them out of a
+/// `fields` map into `__f0`, `__f1`…, the pattern binding them, and the map built from them.
+fn frozen_shape(path: Tokens, fields: &syn::Fields) -> (Tokens, Tokens, Tokens) {
+    let binds: Vec<Ident> = (0..fields.len())
+        .map(|i| quote::format_ident!("__f{i}"))
+        .collect();
+    let names: Vec<String> = fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| match &f.ident {
+            Some(ident) => ident.unraw().to_string(),
+            None => i.to_string(),
+        })
+        .collect();
+    let take = quote!(#(let #binds = ::upsave::take_field(&mut fields, #names)?;)*);
+    let pattern = match fields {
+        syn::Fields::Named(_) => {
+            let idents = fields.iter().map(|f| &f.ident);
+            quote!(#path { #(#idents: #binds),* })
+        }
+        syn::Fields::Unnamed(_) => quote!(#path(#(#binds),*)),
+        syn::Fields::Unit => path,
+    };
+    let map = quote!(::std::collections::BTreeMap::from([
+        #((::std::string::String::from(#names), ::upsave::Frozen::into_value(#binds))),*
+    ]));
+    (take, pattern, map)
+}
+
+/// The chain of the migrations in a folder, relative to the package root:
+/// `include_migrations!("upsave/migrations")` gives a `Result<Migrations>`.
+///
+/// Each `NNNN_name` folder has its `schema.json` and, after the first, a `migration.rs` with
+/// `pub const DESTRUCTIVE: bool` and `pub fn migrate(old: <frozen type of N - 1>) -> <of N>`,
+/// in that single file.
+#[proc_macro]
+pub fn include_migrations(input: TokenStream) -> TokenStream {
+    let dir = parse_macro_input!(input as LitStr);
+    expand_migrations(&dir)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+fn expand_migrations(dir: &LitStr) -> syn::Result<Tokens> {
+    let error = |message: String| syn::Error::new_spanned(dir, message);
+    let root = std::env::var("CARGO_MANIFEST_DIR").map_err(|e| error(e.to_string()))?;
+    let path = Path::new(&root).join(dir.value());
+    // shortcut: only the files of the existing folders are tracked, so a new folder is noticed at
+    // the next recompile; the `build.rs` of `upsave init` reruns on new folders.
+    let mut folders: Vec<PathBuf> = fs::read_dir(&path)
+        .map_err(|e| error(format!("{}: {e}", path.display())))?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.is_dir())
+        .collect();
+    folders.sort();
+
+    let (mut modules, mut steps) = (Vec::new(), Vec::new());
+    for folder in folders {
+        let folder = folder.canonicalize().unwrap_or(folder);
+        let name = folder.file_name().unwrap_or_default().to_string_lossy();
+        let Some((version, step)) = name
+            .split_once('_')
+            .and_then(|(n, step)| Some((n.parse::<u16>().ok()?, step)))
+        else {
+            return Err(error(format!(
+                "{}: not a `NNNN_name` folder",
+                folder.display()
+            )));
+        };
+        let schema = folder.join("schema.json");
+        fs::read_to_string(&schema)
+            .map_err(|e| e.to_string())
+            .and_then(|json| Schema::from_json(&json).map_err(|e| e.to_string()))
+            .map_err(|e| error(format!("{}: {e}", schema.display())))?;
+        let schema = schema.to_string_lossy();
+
+        let migration = folder.join("migration.rs");
+        let (destructive, migrate) = if migration.is_file() {
+            let module = quote::format_ident!("migration_{version}");
+            let migration = migration.to_string_lossy();
+            modules.push(quote!(#[path = #migration] mod #module;));
+            (
+                quote!(#module::DESTRUCTIVE),
+                quote!(::std::option::Option::Some(::upsave::migrate_frozen(#module::migrate))),
+            )
+        } else {
+            (quote!(false), quote!(::std::option::Option::None))
+        };
+        steps.push(quote!(::upsave::Migration {
+            version: #version,
+            name: ::std::string::String::from(#step),
+            schema: ::upsave::Schema::from_json(include_str!(#schema))
+                .expect("checked by include_migrations!"),
+            destructive: #destructive,
+            migrate: #migrate,
+        }));
+    }
+    Ok(quote!({
+        #(#modules)*
+        ::upsave::Migrations::new(::std::vec![#(#steps),*])
+    }))
+}
+
 /// A field of the type: its schema name, Rust type and old name.
 struct Desc {
     name: String,
