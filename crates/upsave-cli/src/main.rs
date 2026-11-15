@@ -14,7 +14,8 @@ const USAGE: &str = "usage:
                                 e.g. `upsave init game::GameState`
   upsave makemigrations [name]  generate the migration from the latest snapshot to the current schema
   upsave migrate <folder> [--dry-run] [--allow-destructive]
-                                bring the saves of a folder to the latest version
+                                bring the binary, not encrypted, saves of a folder to the latest
+                                version
   upsave inspect <file>         print the header and the metadata of a save
   upsave verify <file>          check that a save is not corrupted";
 
@@ -247,14 +248,25 @@ fn latest_snapshot() -> Result<Option<(u16, PathBuf)>> {
     let entries =
         fs::read_dir(MIGRATIONS).map_err(|e| format!("{MIGRATIONS}: {e}; run `upsave init`"))?;
     let mut latest = None;
+    let mut versions = std::collections::HashMap::new();
     for entry in entries {
         let path = entry.map_err(|e| e.to_string())?.path();
+        if !path.is_dir() {
+            continue;
+        }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let version = name
             .split_once('_')
             .and_then(|(n, _)| n.parse::<u16>().ok());
         match version {
             Some(version) if path.join("schema.json").is_file() => {
+                if let Some(other) = versions.insert(version, path.clone()) {
+                    return Err(format!(
+                        "{} and {}: same version",
+                        other.display(),
+                        path.display()
+                    ));
+                }
                 if latest.as_ref().is_none_or(|(v, _)| version > *v) {
                     latest = Some((version, path));
                 }
@@ -268,12 +280,12 @@ fn latest_snapshot() -> Result<Option<(u16, PathBuf)>> {
 fn write_migration(dir: &Path, schema: &Schema, code: Option<&str>) -> Result {
     let write = || -> io::Result<()> {
         fs::create_dir_all(dir)?;
-        let json = serde_json::to_string_pretty(schema).expect("a schema always serializes");
-        fs::write(dir.join("schema.json"), json + "\n")?;
         if let Some(code) = code {
             fs::write(dir.join("migration.rs"), code)?;
         }
-        Ok(())
+        // Last: a folder without `schema.json` is not taken as the latest snapshot.
+        let json = serde_json::to_string_pretty(schema).expect("a schema always serializes");
+        fs::write(dir.join("schema.json"), json + "\n")
     };
     write().map_err(|e| format!("{}: {e}", dir.display()))?;
     println!("Created {}.", dir.display());
@@ -337,7 +349,9 @@ fn inspect(file: &str) -> Result {
 
 fn verify_file(file: &str) -> Result {
     let bytes = fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-    verify(&bytes).map_err(|e| format!("{file}: {e}"))?;
-    println!("{file}: ok");
+    match verify(&bytes).map_err(|e| format!("{file}: {e}"))? {
+        true => println!("{file}: ok"),
+        false => println!("{file}: header ok, the content is encrypted and was not checked"),
+    }
     Ok(())
 }

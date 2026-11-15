@@ -5,14 +5,14 @@ use std::fmt::Write;
 use upsave_core::{Field, FieldsDiff, Schema, SchemaDiff, Type, TypeDef, TypeDiff, compatible};
 
 /// A confirmed rename: where, as `Rename::at` names it, the old name and the new one.
-pub type Rename = (String, String, String);
+pub type ConfirmedRename = (String, String, String);
 
 /// The migration from `old`, of version `from`, to `new`.
 pub fn migration(
     old: &Schema,
     new: &Schema,
     diff: &SchemaDiff,
-    renames: &[Rename],
+    renames: &[ConfirmedRename],
     from: u16,
 ) -> Result<String, String> {
     let (a, b) = (format!("v{from}"), format!("v{}", from + 1));
@@ -92,7 +92,8 @@ pub fn migration(
 }
 
 /// Whether the migration loses data: `diff.destructive` without the confirmed renames.
-fn destructive(diff: &SchemaDiff, renames: &[Rename]) -> bool {
+/// It mirrors `SchemaDiff::destructive`: keep the two in step.
+fn destructive(diff: &SchemaDiff, renames: &[ConfirmedRename]) -> bool {
     let fields = |at: &str, f: &FieldsDiff| {
         f.changed.values().any(|c| !c.compatible)
             || f.removed.iter().any(|r| {
@@ -225,7 +226,7 @@ impl Fields {
 struct Generator<'a> {
     old: &'a Schema,
     new: &'a Schema,
-    renames: &'a [Rename],
+    renames: &'a [ConfirmedRename],
 }
 
 impl Generator<'_> {
@@ -326,16 +327,16 @@ fn has_ref(ty: &Type) -> bool {
     }
 }
 
-/// The copy function of a named type: its name in snake case.
+/// The copy function of a named type: `convert_` and its name in snake case.
 fn function(name: &str) -> String {
-    let mut snake = String::new();
+    let mut snake = String::from("convert_");
     for (i, c) in name.chars().enumerate() {
         if c.is_uppercase() && i > 0 {
             snake.push('_');
         }
         snake.extend(c.to_lowercase());
     }
-    ident(&snake)
+    snake
 }
 
 const KEYWORDS: [&str; 51] = [
@@ -391,7 +392,9 @@ mod tests {
             "{code}"
         );
         assert!(
-            code.contains("pub fn migrate(old: v1::Shape) -> v2::Shape {\n    shape(old)\n}"),
+            code.contains(
+                "pub fn migrate(old: v1::Shape) -> v2::Shape {\n    convert_shape(old)\n}"
+            ),
             "{code}"
         );
         assert!(

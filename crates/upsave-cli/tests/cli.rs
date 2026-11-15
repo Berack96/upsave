@@ -80,12 +80,13 @@ pub struct Player {
 }
 ";
 
-/// A package `game` whose saved type is `game::Player`.
-fn game() -> tempfile::TempDir {
+/// A package `package` whose library `game` has the saved type `game::Player`. Each test has its
+/// own package name: the packages share a target folder.
+fn game(package: &str) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let upsave = repo("crates/upsave").canonicalize().unwrap();
     let manifest = format!(
-        "[package]\nname = \"game\"\nedition = \"2024\"\n\n[dependencies]\nupsave = {{ path = {:?} }}\n",
+        "[package]\nname = {package:?}\nedition = \"2024\"\n\n[lib]\nname = \"game\"\n\n[dependencies]\nupsave = {{ path = {:?} }}\n",
         upsave.to_str().unwrap()
     );
     fs::write(dir.path().join("Cargo.toml"), manifest).unwrap();
@@ -120,7 +121,7 @@ fn v1_save(game: &Path, name: &str) -> Vec<u8> {
 
 #[test]
 fn makemigrations_and_migrate_on_a_package() {
-    let dir = game();
+    let dir = game("game_migrate");
     let game = dir.path();
     stdout(&upsave(game, &["init", "game::Player"]));
     assert!(game.join("upsave/migrations").is_dir());
@@ -173,4 +174,47 @@ fn makemigrations_and_migrate_on_a_package() {
     assert_eq!(fs::read(saves.join("ada.sav.v1.bak")).unwrap(), ada);
     let text = stdout(&upsave(game, &["inspect", "saves/ada.sav"]));
     assert!(text.contains("schema version: 2"), "{text}");
+}
+
+const V1_RENAMED: &str = "
+#[derive(upsave::Saveable)]
+pub struct Player {
+    pub name: String,
+    #[upsave(renamed_from = \"hp\")]
+    pub health: i32,
+    pub legacy_score: u32,
+}
+";
+
+#[test]
+fn makemigrations_reads_the_declared_renames() {
+    let dir = game("game_renames");
+    let game = dir.path();
+    stdout(&upsave(game, &["init", "game::Player"]));
+    let text = stdout(&upsave(game, &["init", "game::Player"]));
+    assert!(text.contains("build.rs exists, left as it is"), "{text}");
+    fs::write(game.join("upsave/migrations/.gitkeep"), "").unwrap();
+    stdout(&upsave(game, &["makemigrations"]));
+
+    fs::write(game.join("src/lib.rs"), V1_RENAMED).unwrap();
+    stdout(&upsave(game, &["makemigrations", "rename_hp"]));
+    let migration =
+        fs::read_to_string(game.join("upsave/migrations/0002_rename_hp/migration.rs")).unwrap();
+    assert!(
+        migration.contains("pub const DESTRUCTIVE: bool = false;"),
+        "{migration}"
+    );
+    assert!(migration.contains("health: old.hp,"), "{migration}");
+
+    let saves = game.join("saves");
+    fs::create_dir(&saves).unwrap();
+    fs::write(saves.join("ada.sav"), v1_save(game, "Ada")).unwrap();
+    fs::write(saves.join("settings.cfg"), "volume = 3").unwrap();
+    let text = stdout(&upsave(game, &["migrate", "saves"]));
+    assert!(text.contains("ada.sav: version 1 -> 2"), "{text}");
+    assert!(!text.contains("settings.cfg"), "{text}");
+
+    let output = upsave(game, &["migrate", "missing"]);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing"));
 }
