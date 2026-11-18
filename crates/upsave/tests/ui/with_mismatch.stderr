@@ -1,0 +1,5 @@
+error: `#[serde(with)]` must be "NameDef" here, as in `#[upsave(...)]`
+ --> tests/ui/with_mismatch.rs:7:13
+  |
+7 |     #[serde(with = "Other")]
+  |             ^^^^

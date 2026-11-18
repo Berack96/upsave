@@ -14,7 +14,8 @@ use crate::{
 /// A Rust type that describes its schema: implemented by `#[derive(Saveable)]` for structs and
 /// enums, and here for the primitives, `String`, `Vec`, `Option` and `BTreeMap`.
 pub trait Saveable {
-    /// The name of the type in the schema; empty means its Rust name.
+    /// The name of the type in the schema, or the schema type of a leaf like `glam::Vec3`;
+    /// empty means its Rust name.
     const NAME: &'static str = "";
     /// The Rust path of a derived type, to tell apart types with the same name.
     #[doc(hidden)]
@@ -170,6 +171,52 @@ primitive!(
     bool => Bool, u8 => U8, u16 => U16, u32 => U32, u64 => U64, i8 => I8, i16 => I16,
     i32 => I32, i64 => I64, f32 => F32, f64 => F64, String => String
 );
+
+/// `glam` vectors are the Godot value types of the schema, as `glam` serializes them.
+#[cfg(feature = "glam")]
+macro_rules! leaf {
+    ($($rust:ty => $ty:ident $tag:literal),*) => {$(
+        impl Saveable for $rust {
+            const NAME: &'static str = $tag;
+
+            fn describe(_: &mut Registry) -> Type {
+                Type::$ty
+            }
+        }
+    )*};
+}
+
+#[cfg(feature = "glam")]
+leaf!(
+    glam::Vec2 => Vector2 "vector2", glam::Vec3 => Vector3 "vector3",
+    glam::Vec4 => Vector4 "vector4", glam::Quat => Quaternion "quaternion"
+);
+
+/// For `#[serde(with = "upsave::opaque")]` next to `#[upsave(opaque)]`: the field is saved as a
+/// `list<u8>` of its `postcard` bytes, whatever the format of the file.
+///
+/// A last resort for a foreign type with no remote mirror: its content has no schema, so no
+/// migration can change it, and a change in how its crate serializes it breaks loading.
+pub mod opaque {
+    use serde::de::{DeserializeOwned, Error as _};
+    use serde::ser::Error as _;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &T,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let bytes = postcard::to_stdvec(value).map_err(S::Error::custom)?;
+        bytes.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, T: DeserializeOwned, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<T, D::Error> {
+        let bytes = Vec::<u8>::deserialize(deserializer)?;
+        postcard::from_bytes(&bytes).map_err(D::Error::custom)
+    }
+}
 
 impl<T: Saveable> Saveable for Option<T> {
     fn describe(registry: &mut Registry) -> Type {

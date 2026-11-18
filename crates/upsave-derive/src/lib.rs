@@ -21,6 +21,14 @@ use upsave_core::{Field, Schema, Type, TypeDef, Variant};
 /// one crate, even in different save roots, and across crates building a schema that holds both
 /// panics. `#[upsave(name = "OtherName")]` on the type saves it under another name.
 ///
+/// A field whose type comes from another crate, like `glam::Vec3`, needs a schema:
+/// - a remote mirror, like serde's: `#[upsave(remote = "glam::Vec3")]` and
+///   `#[serde(remote = "glam::Vec3")]` on a struct with the same fields, saved under the last
+///   segment of the remote, then `#[upsave(with = "Vec3Def")]` and `#[serde(with = "Vec3Def")]`
+///   on the field;
+/// - the impls of the `glam` feature: `Vec2`, `Vec3`, `Vec4` and `Quat` are Godot value types;
+/// - as a last resort `#[upsave(opaque)]` and `#[serde(with = "upsave::opaque")]`: see `opaque`.
+///
 /// When a folder `upsave/migrations` is found going up from the source file to its package root,
 /// the type must match its definition in the `schema.json` of the latest migration there:
 /// otherwise compilation fails with "schema changed, run `upsave makemigrations`". The check is
@@ -219,8 +227,8 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         let message = "Saveable does not support generic types";
         return Err(syn::Error::new_spanned(&input.generics, message));
     }
-    check_serde(&input.attrs)?;
-    let name = schema_name(ident, &input.attrs)?;
+    let (name, remote) = schema_name(ident, &input.attrs)?;
+    check_serde(&input.attrs, remote.as_deref().map(|r| ("remote", r)))?;
     // The fields of the struct, or of each variant of the enum.
     let groups = match &input.data {
         Data::Struct(data) => vec![(None, fields(&data.fields)?)],
@@ -228,7 +236,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             .variants
             .iter()
             .map(|v| {
-                check_serde(&v.attrs)?;
+                check_serde(&v.attrs, None)?;
                 no_upsave(&v.attrs)?;
                 Ok((Some(v.ident.unraw().to_string()), fields(&v.fields)?))
             })
@@ -340,13 +348,21 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     })
 }
 
-/// The name of the type in the schema: `#[upsave(name = "…")]`, or its Rust name.
-fn schema_name(ident: &Ident, attrs: &[Attribute]) -> syn::Result<String> {
-    let mut name = ident.unraw().to_string();
+/// The name of the type in the schema and the type it mirrors, from `#[upsave(remote = "…")]`.
+/// The name is `#[upsave(name = "…")]`, else the last segment of the remote, else the Rust name.
+fn schema_name(ident: &Ident, attrs: &[Attribute]) -> syn::Result<(String, Option<String>)> {
+    let (mut name, mut remote) = (None, None);
     for attr in attrs.iter().filter(|a| a.path().is_ident("upsave")) {
         attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("remote") {
+                let lit = meta.value()?.parse::<LitStr>()?;
+                let path = lit.parse::<syn::Path>()?;
+                let last = path.segments.last().expect("a path has a segment");
+                remote = Some((lit.value(), last.ident.unraw().to_string()));
+                return Ok(());
+            }
             if !meta.path.is_ident("name") {
-                return Err(meta.error("expected `name = \"…\"` on a type"));
+                return Err(meta.error("expected `name = \"…\"` or `remote = \"…\"` on a type"));
             }
             let lit = meta.value()?.parse::<LitStr>()?;
             // Also part of a linker symbol.
@@ -356,11 +372,14 @@ fn schema_name(ident: &Ident, attrs: &[Attribute]) -> syn::Result<String> {
                     "the name must be an identifier",
                 ));
             }
-            name = lit.value();
+            name = Some(lit.value());
             Ok(())
         })?;
     }
-    Ok(name)
+    let name = name
+        .or_else(|| remote.as_ref().map(|(_, last)| last.clone()))
+        .unwrap_or_else(|| ident.unraw().to_string());
+    Ok((name, remote.map(|(path, _)| path)))
 }
 
 /// `#[serde(...)]` keys that leave the postcard bytes as the schema describes them.
@@ -378,19 +397,45 @@ const SERDE_SAFE: [&str; 10] = [
 ];
 
 /// Rejects the `#[serde(...)]` keys that change the layout: the schema would not match the bytes.
-fn check_serde(attrs: &[Attribute]) -> syn::Result<()> {
+/// `paired` is a key allowed with that value, as the matching `#[upsave(...)]` declares it.
+fn check_serde(attrs: &[Attribute], paired: Option<(&str, &str)>) -> syn::Result<()> {
     for attr in attrs.iter().filter(|a| a.path().is_ident("serde")) {
         let mut at_key = true;
-        for token in attr.meta.require_list()?.tokens.clone() {
+        let tokens: Vec<_> = attr
+            .meta
+            .require_list()?
+            .tokens
+            .clone()
+            .into_iter()
+            .collect();
+        for (i, token) in tokens.iter().enumerate() {
             match token {
                 proc_macro2::TokenTree::Ident(key) if at_key => {
-                    if !SERDE_SAFE.contains(&key.to_string().as_str()) {
-                        let message = format!(
-                            "`#[serde({key})]` changes the saved data: not supported by Saveable"
-                        );
-                        return Err(syn::Error::new_spanned(key, message));
-                    }
                     at_key = false;
+                    let key_name = key.to_string();
+                    if SERDE_SAFE.contains(&key_name.as_str()) {
+                        continue;
+                    }
+                    let message = match paired {
+                        Some((paired, value)) if paired == key_name => {
+                            // `key = "value"`: the literal is two tokens after the key.
+                            let lit = tokens.get(i + 2).cloned().map(Tokens::from);
+                            let lit = lit.and_then(|t| syn::parse2::<LitStr>(t).ok());
+                            if lit.is_some_and(|lit| lit.value() == value) {
+                                continue;
+                            }
+                            format!(
+                                "`#[serde({key})]` must be \"{value}\" here, as in `#[upsave(...)]`"
+                            )
+                        }
+                        _ if key_name == "with" || key_name == "remote" => format!(
+                            "`#[serde({key})]` needs the matching `#[upsave({key} = \"…\")]`"
+                        ),
+                        _ => format!(
+                            "`#[serde({key})]` changes the saved data: not supported by Saveable"
+                        ),
+                    };
+                    return Err(syn::Error::new_spanned(key, message));
                 }
                 proc_macro2::TokenTree::Punct(p) if p.as_char() == ',' => at_key = true,
                 _ => {}
@@ -415,24 +460,41 @@ fn no_upsave(attrs: &[Attribute]) -> syn::Result<()> {
 fn fields(fields: &syn::Fields) -> syn::Result<Vec<Desc>> {
     let mut descs = Vec::new();
     for (i, field) in fields.iter().enumerate() {
-        check_serde(&field.attrs)?;
-        let mut renamed_from = None;
+        let (mut renamed_from, mut with) = (None, None);
         for attr in field.attrs.iter().filter(|a| a.path().is_ident("upsave")) {
             attr.parse_nested_meta(|meta| {
-                if !meta.path.is_ident("renamed_from") {
-                    return Err(meta.error("expected `renamed_from = \"…\"`"));
+                if meta.path.is_ident("renamed_from") {
+                    renamed_from = Some(meta.value()?.parse::<LitStr>()?.value());
+                } else if meta.path.is_ident("with") || meta.path.is_ident("opaque") {
+                    if with.is_some() {
+                        return Err(meta.error("one of `with` and `opaque` per field"));
+                    }
+                    with = Some(match meta.path.is_ident("with") {
+                        true => meta.value()?.parse::<LitStr>()?.value(),
+                        false => "upsave::opaque".to_owned(),
+                    });
+                } else {
+                    return Err(
+                        meta.error("expected `renamed_from = \"…\"`, `with = \"…\"` or `opaque`")
+                    );
                 }
-                renamed_from = Some(meta.value()?.parse::<LitStr>()?.value());
                 Ok(())
             })?;
         }
+        check_serde(&field.attrs, with.as_deref().map(|w| ("with", w)))?;
+        // The schema comes from the mirror of `with`; an opaque field is its bytes.
+        let ty = match with.as_deref() {
+            None => field.ty.clone(),
+            Some("upsave::opaque") => syn::parse_quote!(::std::vec::Vec<u8>),
+            Some(mirror) => syn::parse_str(mirror)?,
+        };
         let name = match &field.ident {
             Some(ident) => ident.unraw().to_string(),
             None => i.to_string(),
         };
         descs.push(Desc {
             name,
-            ty: field.ty.clone(),
+            ty,
             renamed_from,
         });
     }
@@ -517,7 +579,11 @@ fn refs<'a>(ty: &'a syn::Type, snapshot: &'a Type, out: &mut Vec<(&'a syn::Type,
             refs(k, key, out);
             refs(v, value, out);
         }
-        _ => {}
+        (saved, _) => {
+            if let (Some(tag), Type::Ref(_)) = (leaf_tag(saved), type_of(ty)) {
+                out.push((ty, tag));
+            }
+        }
     }
 }
 
@@ -567,7 +633,7 @@ fn check_snapshot(
         .types
         .get(name)
         .ok_or_else(|| changed("is not in"))?;
-    if erase_refs(saved) != erase_refs(def) {
+    if !same_shape(def, saved) {
         return Err(changed("differs from"));
     }
     // The Rust type of a field gives its saved name only once compiled: checked by a `const`.
@@ -604,36 +670,44 @@ fn check_snapshot(
     ))
 }
 
-/// `def` without the names of its `ref`s: a field names the Rust type, which may be saved under
-/// another name.
-fn erase_refs(def: &TypeDef) -> TypeDef {
-    fn erase(ty: &Type) -> Type {
-        match ty {
-            Type::Ref(_) => Type::Ref(String::new()),
-            Type::Option(ty) => Type::Option(Box::new(erase(ty))),
-            Type::List(ty) => Type::List(Box::new(erase(ty))),
-            Type::Map(key, value) => Type::Map(Box::new(erase(key)), Box::new(erase(value))),
-            other => other.clone(),
+/// `def` read from the source against the saved one. A `ref` in the source is a Rust type that
+/// may be saved under another name or as a Godot value type: checked by a `const` once compiled.
+fn same_shape(def: &TypeDef, saved: &TypeDef) -> bool {
+    fn ty(source: &Type, saved: &Type) -> bool {
+        match (source, saved) {
+            (Type::Ref(_), saved) => matches!(saved, Type::Ref(_)) || leaf_tag(saved).is_some(),
+            (Type::Option(a), Type::Option(b)) | (Type::List(a), Type::List(b)) => ty(a, b),
+            (Type::Map(k, v), Type::Map(saved_k, saved_v)) => ty(k, saved_k) && ty(v, saved_v),
+            (a, b) => a == b,
         }
     }
-    let fields = |fields: &[Field]| {
-        let field = |f: &Field| Field {
-            name: f.name.clone(),
-            ty: erase(&f.ty),
-        };
-        fields.iter().map(field).collect()
+    let fields = |a: &[Field], b: &[Field]| {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(a, b)| a.name == b.name && ty(&a.ty, &b.ty))
     };
-    match def {
-        TypeDef::Struct(f) => TypeDef::Struct(fields(f)),
-        TypeDef::Enum(variants) => TypeDef::Enum(
-            variants
-                .iter()
-                .map(|v| Variant {
-                    name: v.name.clone(),
-                    fields: fields(&v.fields),
-                })
-                .collect(),
-        ),
+    match (def, saved) {
+        (TypeDef::Struct(a), TypeDef::Struct(b)) => fields(a, b),
+        (TypeDef::Enum(a), TypeDef::Enum(b)) => {
+            let variant =
+                |(a, b): (&Variant, &Variant)| a.name == b.name && fields(&a.fields, &b.fields);
+            a.len() == b.len() && a.iter().zip(b).all(variant)
+        }
+        _ => false,
+    }
+}
+
+/// The `NAME` of a foreign type saved as a Godot value type, like `glam::Vec3`.
+fn leaf_tag(ty: &Type) -> Option<&'static str> {
+    match ty {
+        Type::Vector2 => Some("vector2"),
+        Type::Vector3 => Some("vector3"),
+        Type::Vector4 => Some("vector4"),
+        Type::Color => Some("color"),
+        Type::Rect2 => Some("rect2"),
+        Type::Quaternion => Some("quaternion"),
+        _ => None,
     }
 }
 

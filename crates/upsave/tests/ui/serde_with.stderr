@@ -1,0 +1,5 @@
+error: `#[serde(with)]` needs the matching `#[upsave(with = "…")]`
+ --> tests/ui/serde_with.rs:6:13
+  |
+6 |     #[serde(with = "Other")]
+  |             ^^^^

@@ -29,6 +29,7 @@ pub use migrate::{
     FolderReport, LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic,
     load_dynamic, migrate_folder, version_backup_path,
 };
+pub use saveable::opaque;
 pub use saveable::{
     Registry, Rename, Saveable, decode_saveable, distinct_names, encode_saveable, load_saveable,
     same_name,

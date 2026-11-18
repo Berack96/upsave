@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `Hero` differs from the snapshot 0001_init: a field no longer refers to `vector3`, run `upsave makemigrations`
+  --> tests/foreign_snapshot/changed.rs:19:10
+   |
+19 | #[derive(Saveable, Serialize, Deserialize)]
+   |          ^^^^^^^^ evaluation of `_` failed here
