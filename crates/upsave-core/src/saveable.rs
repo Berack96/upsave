@@ -14,7 +14,7 @@ use crate::{
 /// A Rust type that describes its schema: implemented by `#[derive(Saveable)]` for structs and
 /// enums, and here for the primitives, `String`, `Vec`, `Option` and `BTreeMap`.
 pub trait Saveable {
-    /// The name of a derived type in the schema.
+    /// The name of the type in the schema; empty means its Rust name.
     const NAME: &'static str = "";
 
     /// Returns the type of `Self`, adding the named types it refers to to `registry`.

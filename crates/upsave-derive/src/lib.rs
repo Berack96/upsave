@@ -17,9 +17,9 @@ use upsave_core::{Field, Schema, Type, TypeDef, Variant};
 /// A field renamed since the previous snapshot declares its old name with
 /// `#[upsave(renamed_from = "old_name")]`.
 ///
-/// The type is saved under its name, unique in the program even across save roots: two `Saveable`
-/// types with the same name fail to compile in one crate and to link across crates.
-/// `#[upsave(name = "OtherName")]` on the type saves it under another name.
+/// The type is saved under its name: two `Saveable` types with the same name fail to compile in
+/// one crate, even in different save roots, and across crates building a schema that holds both
+/// panics. `#[upsave(name = "OtherName")]` on the type saves it under another name.
 ///
 /// When a folder `upsave/migrations` is found going up from the source file to its package root,
 /// the type must match its definition in the `schema.json` of the latest migration there:
@@ -556,13 +556,18 @@ fn check_snapshot(
         refs(ty, saved, &mut pairs);
     }
     let asserts = pairs.iter().map(|(ty, expected)| {
+        let rust = match type_of(ty) {
+            Type::Ref(rust) => rust,
+            _ => String::new(),
+        };
         let message = format!(
             "`{name}` differs from the snapshot {version}: a field no longer refers to `{expected}`, run `upsave makemigrations`"
         );
-        quote!(const _: () = ::std::assert!(
-            ::upsave::same_name(<#ty as ::upsave::Saveable>::NAME, #expected),
-            #message,
-        );)
+        quote!(const _: () = {
+            let saved = <#ty as ::upsave::Saveable>::NAME;
+            let saved = if saved.is_empty() { #rust } else { saved };
+            ::std::assert!(::upsave::same_name(saved, #expected), #message);
+        };)
     });
     let path = path.canonicalize().unwrap_or(path);
     let path = path.to_string_lossy();
