@@ -34,8 +34,7 @@ func _initialize() -> void:
 			printerr(USAGE)
 			quit(2)
 			return
+	print(result["text"])
 	if result["failed"]:
-		printerr(result["text"])
-	else:
-		print(result["text"])
+		printerr("upsave: failed")
 	quit(1 if result["failed"] else 0)

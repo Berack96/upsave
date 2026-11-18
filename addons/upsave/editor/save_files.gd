@@ -14,8 +14,8 @@ static func upsave() -> Upsave:
 
 
 ## The header and the metadata of the file at `path`.
-static func inspect(upsave: Upsave, path: String) -> Dictionary:
-	var result := upsave.read_meta(path)
+static func inspect(kit: Upsave, path: String) -> Dictionary:
+	var result := kit.read_meta(path)
 	if result.error != Upsave.OK:
 		return {"text": "%s: %s" % [path, result.message], "failed": true}
 	var meta := result.meta
@@ -37,16 +37,19 @@ static func inspect(upsave: Upsave, path: String) -> Dictionary:
 	return {"text": "\n".join(lines), "failed": false}
 
 
-## Checks the file at `path`, or every save of the folder at `path` (backups excluded).
-static func verify(upsave: Upsave, path: String) -> Dictionary:
+## Checks the file at `path`, or every file of the folder at `path` but backups and the
+## `.uid` and `.import` of Godot.
+static func verify(kit: Upsave, path: String) -> Dictionary:
 	var files := [path]
 	if DirAccess.dir_exists_absolute(path):
 		files = Array(DirAccess.get_files_at(path)).filter(func(f: String) -> bool:
-			return not f.get_extension().begins_with("bak")).map(path.path_join)
+			var extension := f.get_extension()
+			return not extension.begins_with("bak") and extension not in ["uid", "import"]
+			).map(path.path_join)
 	var lines := []
 	var failed := false
 	for file in files:
-		var result := upsave.verify(file)
+		var result := kit.verify(file)
 		failed = failed or result.error != Upsave.OK
 		var outcome := "ok" if result.message == "" else result.message
 		lines.append("%s: %s" % [file, outcome])
@@ -54,19 +57,12 @@ static func verify(upsave: Upsave, path: String) -> Dictionary:
 
 
 ## Brings the saves of the folder `dir` to the latest version; a dry run writes nothing.
-static func migrate(upsave: Upsave, dir: String, dry_run: bool, allow_destructive: bool) -> Dictionary:
+static func migrate(kit: Upsave, dir: String, dry_run: bool, allow_destructive: bool) -> Dictionary:
 	var options := {"dry_run": dry_run, "allow_destructive": allow_destructive}
-	var result := upsave.migrate_folder(dir, options)
+	var result := kit.migrate_folder(dir, options)
 	if result.error != Upsave.OK:
 		return {"text": "%s: %s" % [dir, result.message], "failed": true}
-	var report := result.report
-	var lines := []
-	for file in report["migrated"]:
-		lines.append("%s: version %d -> %d" % [file, report["migrated"][file], report["latest"]])
-	for file in report["up_to_date"]:
-		lines.append("%s: up to date" % file)
-	for file in report["failed"]:
-		lines.append("%s: failed: %s" % [file, report["failed"][file]])
+	var text: String = result.report["text"]
 	if dry_run:
-		lines.append("Dry run: no file was written.")
-	return {"text": "\n".join(lines), "failed": not report["failed"].is_empty()}
+		text += "Dry run: no file was written."
+	return {"text": text.strip_edges(), "failed": not result.report["failed"].is_empty()}

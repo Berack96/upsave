@@ -80,7 +80,7 @@ pub struct UpsaveResult {
     #[var]
     header: VarDictionary,
     /// With `migrate_folder`: `latest`, `migrated` (path → old version), `up_to_date` (paths)
-    /// and `failed` (path → message).
+    /// `failed` (path → message) and `text`, all of it to show.
     #[var]
     report: VarDictionary,
     base: Base<RefCounted>,
@@ -346,6 +346,7 @@ impl Upsave {
                     "migrated" => &migrated.to_variant(),
                     "up_to_date" => &up_to_date.to_variant(),
                     "failed" => &failed.to_variant(),
+                    "text" => report.to_string(),
                 };
             }
             Err(e) => result.bind_mut().fail(&e),
