@@ -97,6 +97,7 @@ mod player {
 
 mod enemy {
     #[derive(upsave::Saveable)]
+    #[upsave(name = "EnemyStats")]
     #[allow(dead_code)]
     pub struct Stats {
         damage: f32,
@@ -111,9 +112,9 @@ struct Fight {
 }
 
 #[test]
-#[should_panic(expected = "two Saveable types are named `Stats`")]
-fn types_with_the_same_name_in_different_modules_are_rejected() {
-    Fight::schema();
+fn a_type_can_be_saved_under_another_name() {
+    let json = r#"{"root":{"ref":"Fight"},"types":{"EnemyStats":{"struct":[{"name":"damage","type":"f32"}]},"Fight":{"struct":[{"name":"player","type":{"ref":"Stats"}},{"name":"enemy","type":{"ref":"EnemyStats"}}]},"Stats":{"struct":[{"name":"hp","type":"u32"}]}}}"#;
+    assert_eq!(Fight::schema().to_json(), json);
 }
 
 #[derive(Saveable)]

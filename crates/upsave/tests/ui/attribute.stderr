@@ -1,5 +1,5 @@
-error: `#[upsave(...)]` goes on fields only
- --> tests/ui/attribute.rs:4:1
+error: expected `name = "…"` on a type
+ --> tests/ui/attribute.rs:4:10
   |
 4 | #[upsave(renamed_from = "Hero")]
-  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |          ^^^^^^^^^^^^
