@@ -397,8 +397,9 @@ const SERDE_SAFE: [&str; 10] = [
 ];
 
 /// Rejects the `#[serde(...)]` keys that change the layout: the schema would not match the bytes.
-/// `paired` is a key allowed with that value, as the matching `#[upsave(...)]` declares it.
+/// `paired` is a key required with that value, as the matching `#[upsave(...)]` declares it.
 fn check_serde(attrs: &[Attribute], paired: Option<(&str, &str)>) -> syn::Result<()> {
+    let mut seen = false;
     for attr in attrs.iter().filter(|a| a.path().is_ident("serde")) {
         let mut at_key = true;
         let tokens: Vec<_> = attr
@@ -422,6 +423,7 @@ fn check_serde(attrs: &[Attribute], paired: Option<(&str, &str)>) -> syn::Result
                             let lit = tokens.get(i + 2).cloned().map(Tokens::from);
                             let lit = lit.and_then(|t| syn::parse2::<LitStr>(t).ok());
                             if lit.is_some_and(|lit| lit.value() == value) {
+                                seen = true;
                                 continue;
                             }
                             format!(
@@ -441,6 +443,11 @@ fn check_serde(attrs: &[Attribute], paired: Option<(&str, &str)>) -> syn::Result
                 _ => {}
             }
         }
+    }
+    if let Some((key, value)) = paired.filter(|_| !seen) {
+        // Without it serde writes the plain type, not what the schema describes.
+        let message = format!("needs the matching `#[serde({key} = \"{value}\")]`");
+        return Err(syn::Error::new(proc_macro2::Span::call_site(), message));
     }
     Ok(())
 }
@@ -704,8 +711,6 @@ fn leaf_tag(ty: &Type) -> Option<&'static str> {
         Type::Vector2 => Some("vector2"),
         Type::Vector3 => Some("vector3"),
         Type::Vector4 => Some("vector4"),
-        Type::Color => Some("color"),
-        Type::Rect2 => Some("rect2"),
         Type::Quaternion => Some("quaternion"),
         _ => None,
     }
