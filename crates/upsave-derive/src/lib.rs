@@ -269,6 +269,35 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         })
     });
 
+    let tys: Vec<&syn::Type> = groups
+        .iter()
+        .flat_map(|(_, d)| d.iter().map(|d| &d.ty))
+        .collect();
+    // A type and the types of its fields must not share a name, also across crates.
+    let name_rust = ident.unraw().to_string();
+    let field_types: Vec<Type> = tys.iter().map(|ty| type_of(ty)).collect();
+    let mut field_refs = Vec::new();
+    for (ty, of) in tys.iter().zip(&field_types) {
+        refs(ty, of, &mut field_refs);
+    }
+    let entries = field_refs.iter().map(|(ty, rust)| {
+        quote!(({
+            let name = <#ty as ::upsave::Saveable>::NAME;
+            if name.is_empty() { #rust } else { name }
+        }, <#ty as ::upsave::Saveable>::TYPE_PATH))
+    });
+    let message = format!(
+        "two Saveable types in `{name_rust}` are saved as the same name: set `#[upsave(name = \"…\")]` on one"
+    );
+    let distinct = quote! {
+        const _: () = ::std::assert!(
+            ::upsave::distinct_names(&[
+                (#name, <#ident as ::upsave::Saveable>::TYPE_PATH),
+                #(#entries),*
+            ]),
+            #message,
+        );
+    };
     let symbol = format!("upsave_two_Saveable_types_are_named_{name}");
     // Two types with the same name in one crate fail to compile on this symbol. Spanned at the
     // derive: a span in the source would trip `forbid(unsafe_code)` in the game crate.
@@ -278,15 +307,12 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             static NAME: u8 = 0;
         };
     };
-    let tys: Vec<&syn::Type> = groups
-        .iter()
-        .flat_map(|(_, d)| d.iter().map(|d| &d.ty))
-        .collect();
     let check = check_snapshot(ident, &name, &type_def(&input.data, &groups), &tys)
         .unwrap_or_else(syn::Error::into_compile_error);
     Ok(quote! {
         impl ::upsave::Saveable for #ident {
             const NAME: &'static str = #name;
+            const TYPE_PATH: &'static str = ::std::concat!(::std::module_path!(), "::", #name_rust);
 
             fn describe(registry: &mut ::upsave::Registry) -> ::upsave::Type {
                 let owner = ::std::any::type_name::<Self>();
@@ -309,6 +335,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             }
         }
         #unique
+        #distinct
         #check
     })
 }

@@ -16,6 +16,9 @@ use crate::{
 pub trait Saveable {
     /// The name of the type in the schema; empty means its Rust name.
     const NAME: &'static str = "";
+    /// The Rust path of a derived type, to tell apart types with the same name.
+    #[doc(hidden)]
+    const TYPE_PATH: &'static str = "";
 
     /// Returns the type of `Self`, adding the named types it refers to to `registry`.
     fn describe(registry: &mut Registry) -> Type;
@@ -49,6 +52,25 @@ pub const fn same_name(a: &str, b: &str) -> bool {
     while i < a.len() {
         if a[i] != b[i] {
             return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `false` if two `(name, path)` have the same name and different known paths.
+#[doc(hidden)]
+pub const fn distinct_names(types: &[(&str, &str)]) -> bool {
+    let mut i = 0;
+    while i < types.len() {
+        let mut j = i + 1;
+        while j < types.len() {
+            let ((name, path), (other, other_path)) = (types[i], types[j]);
+            let known = !path.is_empty() && !other_path.is_empty();
+            if known && same_name(name, other) && !same_name(path, other_path) {
+                return false;
+            }
+            j += 1;
         }
         i += 1;
     }

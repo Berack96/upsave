@@ -10,4 +10,5 @@ fn derive_fails_when_a_type_changes_from_the_snapshot() {
     cases.compile_fail("tests/ui/serde.rs");
     cases.compile_fail("tests/ui/attribute.rs");
     cases.compile_fail("tests/names/same_name.rs");
+    cases.compile_fail("tests/names/same_name_field.rs");
 }
