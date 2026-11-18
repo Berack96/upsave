@@ -17,8 +17,9 @@ use upsave_core::{Field, Schema, Type, TypeDef, Variant};
 /// A field renamed since the previous snapshot declares its old name with
 /// `#[upsave(renamed_from = "old_name")]`.
 ///
-/// The type is saved under its name: two `Saveable` types with the same name in one crate fail to
-/// compile, `#[upsave(name = "OtherName")]` on the type saves it under another name.
+/// The type is saved under its name, unique in the program even across save roots: two `Saveable`
+/// types with the same name fail to compile in one crate and to link across crates.
+/// `#[upsave(name = "OtherName")]` on the type saves it under another name.
 ///
 /// When a folder `upsave/migrations` is found going up from the source file to its package root,
 /// the type must match its definition in the `schema.json` of the latest migration there:
@@ -274,14 +275,19 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     let unique = quote! {
         const _: () = {
             #[unsafe(export_name = #symbol)]
-            #[used]
             static NAME: u8 = 0;
         };
     };
-    let check = check_snapshot(ident, &name, &type_def(&input.data, &groups))
+    let tys: Vec<&syn::Type> = groups
+        .iter()
+        .flat_map(|(_, d)| d.iter().map(|d| &d.ty))
+        .collect();
+    let check = check_snapshot(ident, &name, &type_def(&input.data, &groups), &tys)
         .unwrap_or_else(syn::Error::into_compile_error);
     Ok(quote! {
         impl ::upsave::Saveable for #ident {
+            const NAME: &'static str = #name;
+
             fn describe(registry: &mut ::upsave::Registry) -> ::upsave::Type {
                 let owner = ::std::any::type_name::<Self>();
                 match registry.owners.insert(#name.into(), owner) {
@@ -437,14 +443,7 @@ fn type_of(ty: &syn::Type) -> Type {
         return Type::Ref(quote!(#ty).to_string());
     };
     let last = path.path.segments.last().expect("a path has a segment");
-    let mut args = Vec::new();
-    if let PathArguments::AngleBracketed(generics) = &last.arguments {
-        for arg in &generics.args {
-            if let GenericArgument::Type(ty) = arg {
-                args.push(type_of(ty));
-            }
-        }
-    }
+    let args: Vec<Type> = type_args(ty).into_iter().map(type_of).collect();
     let name = last.ident.to_string();
     match (name.as_str(), args.as_slice()) {
         ("bool", []) => Type::Bool,
@@ -466,9 +465,43 @@ fn type_of(ty: &syn::Type) -> Type {
     }
 }
 
-/// Compares `def` with the type in the latest snapshot, if the package has one, and includes the
-/// snapshot so that cargo recompiles when it changes.
-fn check_snapshot(ident: &Ident, name: &str, def: &TypeDef) -> syn::Result<Tokens> {
+/// The type arguments of a path type: `T` of `Vec<T>`.
+fn type_args(ty: &syn::Type) -> Vec<&syn::Type> {
+    let syn::Type::Path(path) = ty else {
+        return Vec::new();
+    };
+    let last = path.path.segments.last().expect("a path has a segment");
+    let PathArguments::AngleBracketed(generics) = &last.arguments else {
+        return Vec::new();
+    };
+    let types = generics.args.iter().filter_map(|arg| match arg {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+    types.collect()
+}
+
+/// The parts of `ty` where `snapshot` has a `ref`, with the name it refers to.
+fn refs<'a>(ty: &'a syn::Type, snapshot: &'a Type, out: &mut Vec<(&'a syn::Type, &'a str)>) {
+    match (snapshot, type_args(ty).as_slice()) {
+        (Type::Ref(name), _) => out.push((ty, name)),
+        (Type::Option(inner) | Type::List(inner), [arg]) => refs(arg, inner, out),
+        (Type::Map(key, value), [k, v]) => {
+            refs(k, key, out);
+            refs(v, value, out);
+        }
+        _ => {}
+    }
+}
+
+/// Compares `def`, whose fields have the Rust types `tys`, with the type in the latest snapshot,
+/// if the package has one, and includes the snapshot so that cargo recompiles when it changes.
+fn check_snapshot(
+    ident: &Ident,
+    name: &str,
+    def: &TypeDef,
+    tys: &[&syn::Type],
+) -> syn::Result<Tokens> {
     // `upsave makemigrations` compiles the changed type to read its schema.
     if std::env::var_os("UPSAVE_MAKEMIGRATIONS").is_some() {
         return Ok(Tokens::new());
@@ -498,20 +531,44 @@ fn check_snapshot(ident: &Ident, name: &str, def: &TypeDef) -> syn::Result<Token
         .map_err(|e| error(format!("{}: {e}", path.display())))?;
 
     let version = latest.file_name().unwrap_or_default().to_string_lossy();
-    let problem = match snapshot.types.get(name) {
-        None => "is not in",
-        Some(snapshot) if erase_refs(snapshot) != erase_refs(def) => "differs from",
-        Some(_) => "",
-    };
-    if !problem.is_empty() {
-        return Err(error(format!(
+    let changed = |problem: &str| {
+        error(format!(
             "`{name}` {problem} the snapshot {version}: schema changed, run `upsave makemigrations`"
-        )));
+        ))
+    };
+    let saved = snapshot
+        .types
+        .get(name)
+        .ok_or_else(|| changed("is not in"))?;
+    if erase_refs(saved) != erase_refs(def) {
+        return Err(changed("differs from"));
     }
+    // The Rust type of a field gives its saved name only once compiled: checked by a `const`.
+    let saved_tys: Vec<&Type> = match saved {
+        TypeDef::Struct(fields) => fields.iter().map(|f| &f.ty).collect(),
+        TypeDef::Enum(variants) => variants
+            .iter()
+            .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+            .collect(),
+    };
+    let mut pairs = Vec::new();
+    for (ty, saved) in tys.iter().zip(saved_tys) {
+        refs(ty, saved, &mut pairs);
+    }
+    let asserts = pairs.iter().map(|(ty, expected)| {
+        let message = format!(
+            "`{name}` differs from the snapshot {version}: a field no longer refers to `{expected}`, run `upsave makemigrations`"
+        );
+        quote!(const _: () = ::std::assert!(
+            ::upsave::same_name(<#ty as ::upsave::Saveable>::NAME, #expected),
+            #message,
+        );)
+    });
     let path = path.canonicalize().unwrap_or(path);
     let path = path.to_string_lossy();
     Ok(quote!(
         const _: &str = include_str!(#path);
+        #(#asserts)*
     ))
 }
 

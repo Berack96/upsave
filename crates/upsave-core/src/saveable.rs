@@ -14,6 +14,9 @@ use crate::{
 /// A Rust type that describes its schema: implemented by `#[derive(Saveable)]` for structs and
 /// enums, and here for the primitives, `String`, `Vec`, `Option` and `BTreeMap`.
 pub trait Saveable {
+    /// The name of a derived type in the schema.
+    const NAME: &'static str = "";
+
     /// Returns the type of `Self`, adding the named types it refers to to `registry`.
     fn describe(registry: &mut Registry) -> Type;
 
@@ -33,6 +36,23 @@ pub trait Saveable {
         Self::describe(&mut registry);
         registry.renames
     }
+}
+
+/// `a == b` in a `const`, for the snapshot check of the derive.
+#[doc(hidden)]
+pub const fn same_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// The named types and renames collected while describing a type.

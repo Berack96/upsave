@@ -1,0 +1,5 @@
+{"root":{"ref":"Player"},"types":{
+  "Player":{"struct":[{"name":"pet","type":{"option":{"ref":"Pet"}}}]},
+  "Pet":{"struct":[{"name":"lives","type":"u8"}]},
+  "Toy":{"struct":[{"name":"lives","type":"u8"}]}
+}}

@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: `Player` differs from the snapshot 0001_init: a field no longer refers to `Pet`, run `upsave makemigrations`
+ --> tests/swapped/swapped.rs:3:10
+  |
+3 | #[derive(Saveable)]
+  |          ^^^^^^^^ evaluation of `_` failed here
