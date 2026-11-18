@@ -1,8 +1,9 @@
 ## Saves `data` in `slot` of `slots` every `interval_secs`, when the scene changes, when the game
 ## is closed and when the app is paused on mobile. The game keeps `data` and `meta` up to date.
 ##
-## As an autoload it saves after each scene change; inside a level scene it saves when that scene
-## is left, before it is freed. Every trigger can be turned off, and [method save_now] saves on demand.
+## As an autoload it saves after each scene change. Inside a level scene it saves when it is freed
+## after leaving the tree, as when the scene is changed, without emitting [signal saved]: its
+## listeners may be freed with it. Every trigger can be turned off; [method save_now] saves on demand.
 class_name Autosave
 extends Node
 
@@ -54,7 +55,8 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED and on_pause:
 		save_now()
 	elif what == NOTIFICATION_PREDELETE and _leaving and on_scene_change:
-		save_now()
+		if slots != null and data != null:
+			slots.save(slot, data, meta)
 
 
 ## Saves now; `null` without `slots` or `data`.

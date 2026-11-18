@@ -135,7 +135,7 @@ func test_leaving_the_scene_saves() -> void:
 	var path := node.slots.path(node.slot)
 	leave(scene)
 	check(FileAccess.file_exists(path), "saved with the scene being left")
-	check_eq(results.size(), 1, "saved once")
+	check_eq(results.size(), 0, "no signal: its listeners may be freed")
 	done()
 
 
@@ -148,20 +148,22 @@ func test_entering_a_scene_does_not_save() -> void:
 	done()
 
 
-func test_quitting_inside_a_scene_saves_once() -> void:
+func test_quitting_inside_a_scene_is_not_a_scene_change() -> void:
 	var scene := level()
-	autosave(func(_a: Autosave) -> void: pass, scene)
+	var node := autosave(func(a: Autosave) -> void: a.on_quit = false, scene)
+	var path := node.slots.path(node.slot)
 	# The order of `SceneTree.quit()`: children leave the tree, then the root, then the nodes are freed.
 	scene.get_parent().remove_child(scene)
 	(Engine.get_main_loop() as SceneTree).root.tree_exiting.emit()
 	scene.free()
-	check_eq(results.size(), 1, "saved once")
+	check(not FileAccess.file_exists(path), "nothing saved")
 	done()
 
 
 func test_leaving_the_scene_without_on_scene_change_does_not_save() -> void:
 	var scene := level()
-	autosave(func(a: Autosave) -> void: a.on_scene_change = false, scene)
+	var node := autosave(func(a: Autosave) -> void: a.on_scene_change = false, scene)
+	var path := node.slots.path(node.slot)
 	leave(scene)
-	check_eq(results.size(), 0, "nothing saved")
+	check(not FileAccess.file_exists(path), "nothing saved")
 	done()
