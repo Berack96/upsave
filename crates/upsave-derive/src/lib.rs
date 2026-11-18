@@ -271,15 +271,21 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     Ok(quote! {
         impl ::upsave::Saveable for #ident {
             fn describe(registry: &mut ::upsave::Registry) -> ::upsave::Type {
-                if !registry.types.contains_key(#name) {
-                    // A placeholder first: a recursive type finds itself and stops.
-                    // shortcut: types with the same name in different modules share this entry;
-                    // the schema has one namespace, a path-qualified name would need a format change.
-                    let placeholder = ::upsave::TypeDef::Struct(::std::vec::Vec::new());
-                    registry.types.insert(#name.into(), placeholder);
-                    let def = #def;
-                    registry.types.insert(#name.into(), def);
-                    registry.renames.extend([#(#renames),*]);
+                let owner = ::std::any::type_name::<Self>();
+                match registry.owners.insert(#name.into(), owner) {
+                    Some(other) => ::std::assert!(
+                        other == owner,
+                        "two Saveable types are named `{}` ({} and {}): the schema has one namespace, rename one",
+                        #name, other, owner,
+                    ),
+                    None => {
+                        // A placeholder first: a recursive type finds itself and stops.
+                        let placeholder = ::upsave::TypeDef::Struct(::std::vec::Vec::new());
+                        registry.types.insert(#name.into(), placeholder);
+                        let def = #def;
+                        registry.types.insert(#name.into(), def);
+                        registry.renames.extend([#(#renames),*]);
+                    }
                 }
                 ::upsave::Type::Ref(#name.into())
             }

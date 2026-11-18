@@ -40,6 +40,8 @@ pub trait Saveable {
 pub struct Registry {
     pub types: BTreeMap<String, TypeDef>,
     pub renames: Vec<Rename>,
+    /// The Rust type (`std::any::type_name`) behind each derived entry of `types`.
+    pub owners: BTreeMap<String, &'static str>,
 }
 
 /// A field renamed since the previous snapshot.

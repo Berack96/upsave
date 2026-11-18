@@ -87,6 +87,35 @@ fn derived_schema_of_a_recursive_type() {
     assert_eq!(Node::schema().to_json(), json);
 }
 
+mod player {
+    #[derive(upsave::Saveable)]
+    #[allow(dead_code)]
+    pub struct Stats {
+        hp: u32,
+    }
+}
+
+mod enemy {
+    #[derive(upsave::Saveable)]
+    #[allow(dead_code)]
+    pub struct Stats {
+        damage: f32,
+    }
+}
+
+#[derive(Saveable)]
+#[allow(dead_code)]
+struct Fight {
+    player: player::Stats,
+    enemy: enemy::Stats,
+}
+
+#[test]
+#[should_panic(expected = "two Saveable types are named `Stats`")]
+fn types_with_the_same_name_in_different_modules_are_rejected() {
+    Fight::schema();
+}
+
 #[derive(Saveable)]
 #[allow(dead_code, non_camel_case_types)]
 enum r#Kind {
