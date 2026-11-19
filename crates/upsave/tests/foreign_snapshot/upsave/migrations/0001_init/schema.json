@@ -1,0 +1,9 @@
+{"root":{"ref":"Hero"},"types":{
+  "Hero":{"struct":[
+    {"name":"pos","type":{"ref":"Point"}},
+    {"name":"blob","type":{"list":"u8"}},
+    {"name":"dir","type":"vector3"},
+    {"name":"path","type":{"list":"vector2"}}
+  ]},
+  "Point":{"struct":[{"name":"x","type":"f32"},{"name":"y","type":"f32"}]}
+}}

@@ -1,0 +1,7 @@
+error: needs the matching `#[serde(with = "upsave::opaque")]`
+ --> tests/ui/with_alone.rs:4:10
+  |
+4 | #[derive(Saveable, Serialize)]
+  |          ^^^^^^^^
+  |
+  = note: this error originates in the derive macro `Saveable` (in Nightly builds, run with -Z macro-backtrace for more info)

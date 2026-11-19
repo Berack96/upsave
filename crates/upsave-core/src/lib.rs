@@ -31,7 +31,7 @@ pub use migrate::{
 };
 pub use saveable::{
     Registry, Rename, Saveable, decode_saveable, distinct_names, encode_saveable, load_saveable,
-    same_name,
+    opaque, same_name,
 };
 pub use schema::{Field, Schema, Type, TypeDef, Variant};
 pub use value::{Value, decode_value, decode_value_with, encode_value};
