@@ -61,4 +61,7 @@ run = [
     "godot --headless --path examples/godot-demo --import",
     "godot --headless --path examples/godot-demo -s res://check.gd",
     "godot --headless --path examples/godot-demo -s res://addons/upsave/cli.gd -- check",
+    "godot --headless --path examples/godot-demo -s res://addons/upsave/cli.gd -- inspect res://example_saves/old_game.sav",
+    "godot --headless --path examples/godot-demo -s res://addons/upsave/cli.gd -- verify res://example_saves",
+    "godot --headless --path examples/godot-demo -s res://addons/upsave/cli.gd -- migrate res://example_saves --dry-run",
 ]

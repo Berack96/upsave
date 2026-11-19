@@ -1,9 +1,11 @@
 ## Editor panel: the diff of the `SaveData` classes from the latest snapshot, and the button that
-## generates the migration, asking first which removed fields were renamed.
+## generates the migration, asking first which removed fields were renamed. Below, the tools to
+## inspect, verify and migrate save files.
 @tool
 extends VBoxContainer
 
 const Migrations := preload("migrations.gd")
+const SaveFiles := preload("save_files.gd")
 
 var _root := LineEdit.new()
 var _status := Label.new()
@@ -13,6 +15,11 @@ var _generate := Button.new()
 var _renames := ConfirmationDialog.new()
 var _checks := VBoxContainer.new()
 var _state := {}
+var _save_path := LineEdit.new()
+var _dry_run := CheckBox.new()
+var _destructive := CheckBox.new()
+var _output := TextEdit.new()
+var _browse := EditorFileDialog.new()
 
 
 func _init() -> void:
@@ -37,6 +44,63 @@ func _init() -> void:
 	_renames.confirmed.connect(_write)
 	for child in [top, _status, _diff, _name, _generate, _renames]:
 		add_child(child)
+	_add_save_tools()
+
+
+## Save files: a file or folder, `user://` included, and the three tools.
+func _add_save_tools() -> void:
+	var title := Label.new()
+	title.text = "Save files"
+	_save_path.placeholder_text = "Save file or folder"
+	_save_path.size_flags_horizontal = SIZE_EXPAND_FILL
+	var browse := Button.new()
+	browse.text = "Browse"
+	browse.pressed.connect(_browse.popup_file_dialog)
+	_browse.file_mode = EditorFileDialog.FILE_MODE_OPEN_ANY
+	_browse.access = EditorFileDialog.ACCESS_FILESYSTEM
+	_browse.file_selected.connect(func(path: String) -> void: _save_path.text = path)
+	_browse.dir_selected.connect(func(path: String) -> void: _save_path.text = path)
+	var path_row := HBoxContainer.new()
+	path_row.add_child(_save_path)
+	path_row.add_child(browse)
+	var tools := HBoxContainer.new()
+	var actions := {
+		"Inspect": func() -> Dictionary: return SaveFiles.inspect(SaveFiles.upsave(), _save_path.text),
+		"Verify": func() -> Dictionary: return SaveFiles.verify(SaveFiles.upsave(), _save_path.text),
+		"Migrate": _migrate,
+	}
+	for label in actions:
+		var button := Button.new()
+		button.text = label
+		button.pressed.connect(func() -> void: _output.text = actions[label].call()["text"])
+		tools.add_child(button)
+	_dry_run.text = "Dry run"
+	_dry_run.button_pressed = true
+	_destructive.text = "Allow destructive"
+	tools.add_child(_dry_run)
+	tools.add_child(_destructive)
+	_output.editable = false
+	_output.size_flags_vertical = SIZE_EXPAND_FILL
+	for child in [HSeparator.new(), title, path_row, tools, _output, _browse]:
+		add_child(child)
+
+
+## Runs `cli.gd -- migrate` in a headless Godot: the migration scripts are not `@tool`, so they
+## run only outside the editor, as in the game.
+func _migrate() -> Dictionary:
+	var args := ["--headless", "--path", ProjectSettings.globalize_path("res://"),
+		"--script", "res://addons/upsave/cli.gd", "--", "migrate", _save_path.text]
+	if _dry_run.button_pressed:
+		args.append("--dry-run")
+	if _destructive.button_pressed:
+		args.append("--allow-destructive")
+	var output := []
+	var code := OS.execute(OS.get_executable_path(), args, output, true)
+	var lines := "".join(output).split("\n")
+	# Godot prints its banner first; the report is what follows it.
+	var report := Array(lines).filter(func(l: String) -> bool:
+		return l != "" and not l.begins_with("Godot Engine") and not l.begins_with("Initialize godot-rust"))
+	return {"text": "\n".join(report), "failed": code != 0}
 
 
 func _ready() -> void:

@@ -76,6 +76,13 @@ pub struct UpsaveResult {
     /// With `schema_diff`: the differences from the latest snapshot, empty if there are none or on error.
     #[var]
     diff: VarDictionary,
+    /// With `read_meta`: `format`, `compression` and `schema_hash` (hex) of the file.
+    #[var]
+    header: VarDictionary,
+    /// With `migrate_folder`: `latest`, `migrated` (path → old version), `up_to_date` (paths)
+    /// `failed` (path → message) and `text`, all of it to show.
+    #[var]
+    report: VarDictionary,
     base: Base<RefCounted>,
 }
 
@@ -197,21 +204,9 @@ impl Upsave {
 
     /// Without `write`, nothing is written: no backup of the version, no rewrite.
     fn load_path(&self, path: &GString, options: &VarDictionary, write: bool) -> Gd<UpsaveResult> {
-        let flag = |key: &str| options.get(key).is_some_and(|v| v.booleanize());
         let loaded = (|| {
             let chain = self.chain()?;
-            let options = LoadOptions {
-                allow_destructive: flag("allow_destructive"),
-                rewrite: flag("rewrite"),
-                limits: Limits {
-                    max_payload: usize::try_from(self.max_payload).map_err(|_| {
-                        Error::Decode(format!(
-                            "max_payload must be 0 or more, not {}",
-                            self.max_payload
-                        ))
-                    })?,
-                },
-            };
+            let options = self.load_options(options)?;
             let loaded = match write {
                 true => load_dynamic(globalize(path), &chain, &options)?,
                 false => decode_dynamic(&std::fs::read(globalize(path))?, &chain, &options)?,
@@ -282,6 +277,77 @@ impl Upsave {
                 let mut r = result.bind_mut();
                 r.meta = meta_to(&meta);
                 r.version = header.schema_version as i64;
+                let hash: String = header
+                    .schema_hash
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                r.header = vdict! {
+                    "format" => format!("{:?}", header.format).to_lowercase(),
+                    "compression" => format!("{:?}", header.compression).to_lowercase(),
+                    "schema_hash" => hash,
+                };
+            }
+            Err(e) => result.bind_mut().fail(&e),
+        }
+        result
+    }
+
+    /// Checks the header and the digest of a file without the migrations. An encrypted file is
+    /// `OK` with a `message` saying that only its header was checked.
+    #[func]
+    fn verify(&self, path: GString) -> Gd<UpsaveResult> {
+        let checked = std::fs::read(globalize(&path))
+            .map_err(Error::from)
+            .and_then(|bytes| upsave_core::verify(&bytes));
+        let mut result = UpsaveResult::new_gd();
+        match checked {
+            Ok(true) => {}
+            Ok(false) => {
+                result.bind_mut().message =
+                    "header ok, the content is encrypted and was not checked".into()
+            }
+            Err(e) => result.bind_mut().fail(&e),
+        }
+        result
+    }
+
+    /// Brings every save in the folder `dir` to the latest version, keeping a backup of the
+    /// version of each migrated file; backups are skipped. `options`: `allow_destructive` and
+    /// `dry_run` (only decode and migrate in memory), both `false` if missing. The outcome of each
+    /// file is in `report`; `error` is about the folder itself.
+    #[func]
+    fn migrate_folder(&self, dir: GString, options: VarDictionary) -> Gd<UpsaveResult> {
+        let dry_run = options.get("dry_run").is_some_and(|v| v.booleanize());
+        let migrated = (|| {
+            let chain = self.chain()?;
+            let options = self.load_options(&options)?;
+            upsave_core::migrate_folder(globalize(&dir), &chain, &options, dry_run)
+        })();
+        let mut result = UpsaveResult::new_gd();
+        match migrated {
+            Ok(report) => {
+                let path = |p: &std::path::Path| p.to_string_lossy().to_string();
+                let mut migrated = VarDictionary::new();
+                for (p, version) in &report.migrated {
+                    migrated.set(path(p), *version as i64);
+                }
+                let mut failed = VarDictionary::new();
+                for (p, error) in &report.failed {
+                    failed.set(path(p), error.to_string());
+                }
+                let up_to_date: VarArray = report
+                    .up_to_date
+                    .iter()
+                    .map(|p| path(p).to_variant())
+                    .collect();
+                result.bind_mut().report = vdict! {
+                    "latest" => report.latest as i64,
+                    "migrated" => &migrated.to_variant(),
+                    "up_to_date" => &up_to_date.to_variant(),
+                    "failed" => &failed.to_variant(),
+                    "text" => report.to_string(),
+                };
             }
             Err(e) => result.bind_mut().fail(&e),
         }
@@ -314,6 +380,23 @@ impl Upsave {
         result
     }
 
+    /// `allow_destructive` and `rewrite` of `options`, with the limits of this `Upsave`.
+    fn load_options(&self, options: &VarDictionary) -> Result<LoadOptions, Error> {
+        let flag = |key: &str| options.get(key).is_some_and(|v| v.booleanize());
+        Ok(LoadOptions {
+            allow_destructive: flag("allow_destructive"),
+            rewrite: flag("rewrite"),
+            limits: Limits {
+                max_payload: usize::try_from(self.max_payload).map_err(|_| {
+                    Error::Decode(format!(
+                        "max_payload must be 0 or more, not {}",
+                        self.max_payload
+                    ))
+                })?,
+            },
+        })
+    }
+
     /// The chain of `migrations`, with each GDScript `migrate` as a step.
     fn chain(&self) -> Result<Migrations, Error> {
         let Some(migrations) = &self.migrations else {
@@ -332,7 +415,11 @@ impl Upsave {
                     let to = schema.clone();
                     Some(Box::new(move |old: Value| {
                         let old = to_variant(&from, &from.root, &old)?;
-                        let new = object.clone().call("migrate", &[old]);
+                        // Fails instead of panicking, e.g. a script that is not `@tool` in the editor.
+                        let new = object
+                            .clone()
+                            .try_call("migrate", &[old])
+                            .map_err(|e| e.to_string())?;
                         to_value(&to, &to.root, &new)
                     }))
                 }
