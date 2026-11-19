@@ -1,0 +1,5 @@
+error[E0080]: evaluation panicked: two Saveable types in `Fight` are saved as the same name: set `#[upsave(name = "…")]` on one
+  --> tests/names/same_name_field.rs:15:10
+   |
+15 | #[derive(upsave::Saveable)]
+   |          ^^^^^^^^^^^^^^^^ evaluation of `_` failed here

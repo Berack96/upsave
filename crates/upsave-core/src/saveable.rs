@@ -14,6 +14,12 @@ use crate::{
 /// A Rust type that describes its schema: implemented by `#[derive(Saveable)]` for structs and
 /// enums, and here for the primitives, `String`, `Vec`, `Option` and `BTreeMap`.
 pub trait Saveable {
+    /// The name of the type in the schema; empty means its Rust name.
+    const NAME: &'static str = "";
+    /// The Rust path of a derived type, to tell apart types with the same name.
+    #[doc(hidden)]
+    const TYPE_PATH: &'static str = "";
+
     /// Returns the type of `Self`, adding the named types it refers to to `registry`.
     fn describe(registry: &mut Registry) -> Type;
 
@@ -35,11 +41,49 @@ pub trait Saveable {
     }
 }
 
+/// `a == b` in a `const`, for the snapshot check of the derive.
+#[doc(hidden)]
+pub const fn same_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `false` if two `(name, path)` have the same name and different known paths.
+#[doc(hidden)]
+pub const fn distinct_names(types: &[(&str, &str)]) -> bool {
+    let mut i = 0;
+    while i < types.len() {
+        let mut j = i + 1;
+        while j < types.len() {
+            let ((name, path), (other, other_path)) = (types[i], types[j]);
+            let known = !path.is_empty() && !other_path.is_empty();
+            if known && same_name(name, other) && !same_name(path, other_path) {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}
+
 /// The named types and renames collected while describing a type.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Registry {
     pub types: BTreeMap<String, TypeDef>,
     pub renames: Vec<Rename>,
+    /// The Rust type (`std::any::type_name`) behind each derived entry of `types`.
+    pub owners: BTreeMap<String, &'static str>,
 }
 
 /// A field renamed since the previous snapshot.

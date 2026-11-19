@@ -17,6 +17,10 @@ use upsave_core::{Field, Schema, Type, TypeDef, Variant};
 /// A field renamed since the previous snapshot declares its old name with
 /// `#[upsave(renamed_from = "old_name")]`.
 ///
+/// The type is saved under its name: two `Saveable` types with the same name fail to compile in
+/// one crate, even in different save roots, and across crates building a schema that holds both
+/// panics. `#[upsave(name = "OtherName")]` on the type saves it under another name.
+///
 /// When a folder `upsave/migrations` is found going up from the source file to its package root,
 /// the type must match its definition in the `schema.json` of the latest migration there:
 /// otherwise compilation fails with "schema changed, run `upsave makemigrations`". The check is
@@ -216,8 +220,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         return Err(syn::Error::new_spanned(&input.generics, message));
     }
     check_serde(&input.attrs)?;
-    no_upsave(&input.attrs)?;
-    let name = ident.unraw().to_string();
+    let name = schema_name(ident, &input.attrs)?;
     // The fields of the struct, or of each variant of the enum.
     let groups = match &input.data {
         Data::Struct(data) => vec![(None, fields(&data.fields)?)],
@@ -266,26 +269,98 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         })
     });
 
-    let check = check_snapshot(ident, &type_def(&input.data, &groups))
+    let tys: Vec<&syn::Type> = groups
+        .iter()
+        .flat_map(|(_, d)| d.iter().map(|d| &d.ty))
+        .collect();
+    // A type and the types of its fields must not share a name, also across crates.
+    let name_rust = ident.unraw().to_string();
+    let field_types: Vec<Type> = tys.iter().map(|ty| type_of(ty)).collect();
+    let mut field_refs = Vec::new();
+    for (ty, of) in tys.iter().zip(&field_types) {
+        refs(ty, of, &mut field_refs);
+    }
+    let entries = field_refs.iter().map(|(ty, rust)| {
+        quote!(({
+            let name = <#ty as ::upsave::Saveable>::NAME;
+            if name.is_empty() { #rust } else { name }
+        }, <#ty as ::upsave::Saveable>::TYPE_PATH))
+    });
+    let message = format!(
+        "two Saveable types in `{name_rust}` are saved as the same name: set `#[upsave(name = \"…\")]` on one"
+    );
+    let distinct = quote! {
+        const _: () = ::std::assert!(
+            ::upsave::distinct_names(&[
+                (#name, <#ident as ::upsave::Saveable>::TYPE_PATH),
+                #(#entries),*
+            ]),
+            #message,
+        );
+    };
+    let symbol = format!("upsave_two_Saveable_types_are_named_{name}");
+    // Two types with the same name in one crate fail to compile on this symbol. Spanned at the
+    // derive: a span in the source would trip `forbid(unsafe_code)` in the game crate.
+    let unique = quote! {
+        const _: () = {
+            #[unsafe(export_name = #symbol)]
+            static NAME: u8 = 0;
+        };
+    };
+    let check = check_snapshot(ident, &name, &type_def(&input.data, &groups), &tys)
         .unwrap_or_else(syn::Error::into_compile_error);
     Ok(quote! {
         impl ::upsave::Saveable for #ident {
+            const NAME: &'static str = #name;
+            const TYPE_PATH: &'static str = ::std::concat!(::std::module_path!(), "::", #name_rust);
+
             fn describe(registry: &mut ::upsave::Registry) -> ::upsave::Type {
-                if !registry.types.contains_key(#name) {
-                    // A placeholder first: a recursive type finds itself and stops.
-                    // shortcut: types with the same name in different modules share this entry;
-                    // the schema has one namespace, a path-qualified name would need a format change.
-                    let placeholder = ::upsave::TypeDef::Struct(::std::vec::Vec::new());
-                    registry.types.insert(#name.into(), placeholder);
-                    let def = #def;
-                    registry.types.insert(#name.into(), def);
-                    registry.renames.extend([#(#renames),*]);
+                let owner = ::std::any::type_name::<Self>();
+                match registry.owners.insert(#name.into(), owner) {
+                    Some(other) => ::std::assert!(
+                        other == owner,
+                        "two Saveable types are named `{}` ({} and {}): set `#[upsave(name = \"…\")]` on one",
+                        #name, other, owner,
+                    ),
+                    None => {
+                        // A placeholder first: a recursive type finds itself and stops.
+                        let placeholder = ::upsave::TypeDef::Struct(::std::vec::Vec::new());
+                        registry.types.insert(#name.into(), placeholder);
+                        let def = #def;
+                        registry.types.insert(#name.into(), def);
+                        registry.renames.extend([#(#renames),*]);
+                    }
                 }
                 ::upsave::Type::Ref(#name.into())
             }
         }
+        #unique
+        #distinct
         #check
     })
+}
+
+/// The name of the type in the schema: `#[upsave(name = "…")]`, or its Rust name.
+fn schema_name(ident: &Ident, attrs: &[Attribute]) -> syn::Result<String> {
+    let mut name = ident.unraw().to_string();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("upsave")) {
+        attr.parse_nested_meta(|meta| {
+            if !meta.path.is_ident("name") {
+                return Err(meta.error("expected `name = \"…\"` on a type"));
+            }
+            let lit = meta.value()?.parse::<LitStr>()?;
+            // Also part of a linker symbol.
+            if syn::parse_str::<Ident>(&lit.value()).is_err() {
+                return Err(syn::Error::new_spanned(
+                    &lit,
+                    "the name must be an identifier",
+                ));
+            }
+            name = lit.value();
+            Ok(())
+        })?;
+    }
+    Ok(name)
 }
 
 /// `#[serde(...)]` keys that leave the postcard bytes as the schema describes them.
@@ -395,14 +470,7 @@ fn type_of(ty: &syn::Type) -> Type {
         return Type::Ref(quote!(#ty).to_string());
     };
     let last = path.path.segments.last().expect("a path has a segment");
-    let mut args = Vec::new();
-    if let PathArguments::AngleBracketed(generics) = &last.arguments {
-        for arg in &generics.args {
-            if let GenericArgument::Type(ty) = arg {
-                args.push(type_of(ty));
-            }
-        }
-    }
+    let args: Vec<Type> = type_args(ty).into_iter().map(type_of).collect();
     let name = last.ident.to_string();
     match (name.as_str(), args.as_slice()) {
         ("bool", []) => Type::Bool,
@@ -424,9 +492,43 @@ fn type_of(ty: &syn::Type) -> Type {
     }
 }
 
-/// Compares `def` with the type in the latest snapshot, if the package has one, and includes the
-/// snapshot so that cargo recompiles when it changes.
-fn check_snapshot(ident: &Ident, def: &TypeDef) -> syn::Result<Tokens> {
+/// The type arguments of a path type: `T` of `Vec<T>`.
+fn type_args(ty: &syn::Type) -> Vec<&syn::Type> {
+    let syn::Type::Path(path) = ty else {
+        return Vec::new();
+    };
+    let last = path.path.segments.last().expect("a path has a segment");
+    let PathArguments::AngleBracketed(generics) = &last.arguments else {
+        return Vec::new();
+    };
+    let types = generics.args.iter().filter_map(|arg| match arg {
+        GenericArgument::Type(ty) => Some(ty),
+        _ => None,
+    });
+    types.collect()
+}
+
+/// The parts of `ty` where `snapshot` has a `ref`, with the name it refers to.
+fn refs<'a>(ty: &'a syn::Type, snapshot: &'a Type, out: &mut Vec<(&'a syn::Type, &'a str)>) {
+    match (snapshot, type_args(ty).as_slice()) {
+        (Type::Ref(name), _) => out.push((ty, name)),
+        (Type::Option(inner) | Type::List(inner), [arg]) => refs(arg, inner, out),
+        (Type::Map(key, value), [k, v]) => {
+            refs(k, key, out);
+            refs(v, value, out);
+        }
+        _ => {}
+    }
+}
+
+/// Compares `def`, whose fields have the Rust types `tys`, with the type in the latest snapshot,
+/// if the package has one, and includes the snapshot so that cargo recompiles when it changes.
+fn check_snapshot(
+    ident: &Ident,
+    name: &str,
+    def: &TypeDef,
+    tys: &[&syn::Type],
+) -> syn::Result<Tokens> {
     // `upsave makemigrations` compiles the changed type to read its schema.
     if std::env::var_os("UPSAVE_MAKEMIGRATIONS").is_some() {
         return Ok(Tokens::new());
@@ -455,23 +557,84 @@ fn check_snapshot(ident: &Ident, def: &TypeDef) -> syn::Result<Tokens> {
         .and_then(|json| Schema::from_json(&json).map_err(|e| e.to_string()))
         .map_err(|e| error(format!("{}: {e}", path.display())))?;
 
-    let name = ident.unraw().to_string();
     let version = latest.file_name().unwrap_or_default().to_string_lossy();
-    let problem = match snapshot.types.get(&name) {
-        None => "is not in",
-        Some(snapshot) if snapshot != def => "differs from",
-        Some(_) => "",
-    };
-    if !problem.is_empty() {
-        return Err(error(format!(
+    let changed = |problem: &str| {
+        error(format!(
             "`{name}` {problem} the snapshot {version}: schema changed, run `upsave makemigrations`"
-        )));
+        ))
+    };
+    let saved = snapshot
+        .types
+        .get(name)
+        .ok_or_else(|| changed("is not in"))?;
+    if erase_refs(saved) != erase_refs(def) {
+        return Err(changed("differs from"));
     }
+    // The Rust type of a field gives its saved name only once compiled: checked by a `const`.
+    let saved_tys: Vec<&Type> = match saved {
+        TypeDef::Struct(fields) => fields.iter().map(|f| &f.ty).collect(),
+        TypeDef::Enum(variants) => variants
+            .iter()
+            .flat_map(|v| v.fields.iter().map(|f| &f.ty))
+            .collect(),
+    };
+    let mut pairs = Vec::new();
+    for (ty, saved) in tys.iter().zip(saved_tys) {
+        refs(ty, saved, &mut pairs);
+    }
+    let asserts = pairs.iter().map(|(ty, expected)| {
+        let rust = match type_of(ty) {
+            Type::Ref(rust) => rust,
+            _ => String::new(),
+        };
+        let message = format!(
+            "`{name}` differs from the snapshot {version}: a field no longer refers to `{expected}`, run `upsave makemigrations`"
+        );
+        quote!(const _: () = {
+            let saved = <#ty as ::upsave::Saveable>::NAME;
+            let saved = if saved.is_empty() { #rust } else { saved };
+            ::std::assert!(::upsave::same_name(saved, #expected), #message);
+        };)
+    });
     let path = path.canonicalize().unwrap_or(path);
     let path = path.to_string_lossy();
     Ok(quote!(
         const _: &str = include_str!(#path);
+        #(#asserts)*
     ))
+}
+
+/// `def` without the names of its `ref`s: a field names the Rust type, which may be saved under
+/// another name.
+fn erase_refs(def: &TypeDef) -> TypeDef {
+    fn erase(ty: &Type) -> Type {
+        match ty {
+            Type::Ref(_) => Type::Ref(String::new()),
+            Type::Option(ty) => Type::Option(Box::new(erase(ty))),
+            Type::List(ty) => Type::List(Box::new(erase(ty))),
+            Type::Map(key, value) => Type::Map(Box::new(erase(key)), Box::new(erase(value))),
+            other => other.clone(),
+        }
+    }
+    let fields = |fields: &[Field]| {
+        let field = |f: &Field| Field {
+            name: f.name.clone(),
+            ty: erase(&f.ty),
+        };
+        fields.iter().map(field).collect()
+    };
+    match def {
+        TypeDef::Struct(f) => TypeDef::Struct(fields(f)),
+        TypeDef::Enum(variants) => TypeDef::Enum(
+            variants
+                .iter()
+                .map(|v| Variant {
+                    name: v.name.clone(),
+                    fields: fields(&v.fields),
+                })
+                .collect(),
+        ),
+    }
 }
 
 /// The first `upsave/migrations` going up from the folder of `file` to its package root.

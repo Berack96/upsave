@@ -3,8 +3,12 @@
 fn derive_fails_when_a_type_changes_from_the_snapshot() {
     let cases = trybuild::TestCases::new();
     cases.pass("tests/ui/unchanged.rs");
+    cases.pass("tests/ui/named.rs");
     cases.compile_fail("tests/ui/changed.rs");
     cases.compile_fail("tests/ui/missing.rs");
+    cases.compile_fail("tests/swapped/swapped.rs");
     cases.compile_fail("tests/ui/serde.rs");
     cases.compile_fail("tests/ui/attribute.rs");
+    cases.compile_fail("tests/names/same_name.rs");
+    cases.compile_fail("tests/names/same_name_field.rs");
 }
