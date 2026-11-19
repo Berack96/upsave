@@ -1,5 +1,9 @@
 ## Saves `data` in `slot` of `slots` every `interval_secs`, when the scene changes, when the game
 ## is closed and when the app is paused on mobile. The game keeps `data` and `meta` up to date.
+##
+## As an autoload it saves after each scene change. Inside a level scene it saves when it is freed
+## after leaving the tree, as when the scene is changed, without emitting [signal saved]: its
+## listeners may be freed with it. Every trigger can be turned off; [method save_now] saves on demand.
 class_name Autosave
 extends Node
 
@@ -21,6 +25,8 @@ var meta := {}
 @export var on_pause := true
 
 var _timer: Timer
+## Out of the tree and not quitting: freed now means its scene was left.
+var _leaving := false
 
 
 func _ready() -> void:
@@ -33,12 +39,14 @@ func _ready() -> void:
 
 
 func _enter_tree() -> void:
+	_leaving = false
 	# Since Godot 4.5.
 	if get_tree().has_signal("scene_changed"):
 		get_tree().connect("scene_changed", _on_scene_changed)
 
 
 func _exit_tree() -> void:
+	_leaving = true
 	if get_tree().is_connected("scene_changed", _on_scene_changed):
 		get_tree().disconnect("scene_changed", _on_scene_changed)
 
@@ -46,6 +54,9 @@ func _exit_tree() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED and on_pause:
 		save_now()
+	elif what == NOTIFICATION_PREDELETE and _leaving and on_scene_change:
+		if slots != null and data != null:
+			slots.save(slot, data, meta)
 
 
 ## Saves now; `null` without `slots` or `data`.
@@ -58,12 +69,15 @@ func save_now() -> UpsaveResult:
 
 
 func _on_quit() -> void:
+	_leaving = false
 	if on_quit:
 		save_now()
 
 
 func _on_scene_changed() -> void:
-	if on_scene_change:
+	# A node of the scene just entered: the scene left already saved.
+	var scene := get_tree().current_scene
+	if on_scene_change and not (scene and (scene == self or scene.is_ancestor_of(self))):
 		save_now()
 
 
