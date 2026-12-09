@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "README.md"
+documentation = "https://docs.rs/upsave-core"
+keywords = ["gamedev", "save", "serialization", "migrations"]
+categories = ["game-development", "encoding"]
 
 [dependencies]
 blake3 = "1.8.7"
@@ -33,3 +37,6 @@ glam = ["dep:glam"]
 
 [dev-dependencies]
 tempfile = "3.27.0"
+
+[package.metadata.docs.rs]
+all-features = true
