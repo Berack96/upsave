@@ -10,5 +10,5 @@ license = "MIT"
 repository = "https://github.com/Berack96/upsave"
 
 [workspace.dependencies]
-upsave-core = { version = "0.0.0", path = "crates/upsave-core" }
-upsave-derive = { version = "0.0.0", path = "crates/upsave-derive" }
+serde = { version = "1.0.230", features = ["derive"] }
+upsave = { version = "0.0.0", path = "crates/upsave" }

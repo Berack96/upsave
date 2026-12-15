@@ -1,12 +1,12 @@
 [package]
 name = "upsave-derive"
 description = "Derive macros of upsave"
+readme = "README.md"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-readme = "README.md"
 documentation = "https://docs.rs/upsave-derive"
 keywords = ["gamedev", "save", "migrations", "derive"]
 categories = ["development-tools::procedural-macro-helpers"]
@@ -18,7 +18,14 @@ proc-macro = true
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
 syn = "3.0.10"
-upsave-core = { workspace = true }
+upsave.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
+
+[dev-dependencies]
+glam = { version = "0.34.3", features = ["serde"] }
+serde.workspace = true
+tempfile = "3.27.0"
+trybuild = "1.0.122"
+upsave = { workspace = true, features = ["glam"] }

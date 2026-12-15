@@ -9,7 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use godot::classes::{Json, Object, ProjectSettings};
 use godot::prelude::*;
-use upsave_core::{
+use upsave::{
     Compression, Error, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations, Schema, Value,
     backup_path, decode_dynamic, encode_dynamic, load_dynamic, write_with_backups,
 };
@@ -111,7 +111,7 @@ impl IRefCounted for Upsave {
             migrations: None,
             compression: Self::COMPRESSION_FAST,
             backups: 3,
-            max_payload: upsave_core::DEFAULT_MAX_PAYLOAD as i64,
+            max_payload: upsave::DEFAULT_MAX_PAYLOAD as i64,
             base,
         }
     }
@@ -270,7 +270,7 @@ impl Upsave {
     fn read_meta(&self, path: GString) -> Gd<UpsaveResult> {
         let read = File::open(globalize(&path))
             .map_err(Error::from)
-            .and_then(upsave_core::read_meta);
+            .and_then(upsave::read_meta);
         let mut result = UpsaveResult::new_gd();
         match read {
             Ok((header, meta)) => {
@@ -299,7 +299,7 @@ impl Upsave {
     fn verify(&self, path: GString) -> Gd<UpsaveResult> {
         let checked = std::fs::read(globalize(&path))
             .map_err(Error::from)
-            .and_then(|bytes| upsave_core::verify(&bytes));
+            .and_then(|bytes| upsave::verify(&bytes));
         let mut result = UpsaveResult::new_gd();
         match checked {
             Ok(true) => {}
@@ -322,7 +322,7 @@ impl Upsave {
         let migrated = (|| {
             let chain = self.chain()?;
             let options = self.load_options(&options)?;
-            upsave_core::migrate_folder(globalize(&dir), &chain, &options, dry_run)
+            upsave::migrate_folder(globalize(&dir), &chain, &options, dry_run)
         })();
         let mut result = UpsaveResult::new_gd();
         match migrated {

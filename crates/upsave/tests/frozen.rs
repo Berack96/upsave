@@ -1,82 +1,73 @@
 use std::collections::BTreeMap;
 
-use upsave::{Frozen, Saveable, Value, decode_value, encode_value};
-
-#[derive(Frozen, Saveable, Debug, Clone, PartialEq)]
-enum Pet {
-    None,
-    Cat { lives: u8 },
-    Dog(String, Option<u16>),
-}
-
-#[derive(Frozen, Saveable, Debug, Clone, PartialEq)]
-struct Pos(f32, f32);
-
-#[derive(Frozen, Saveable, Debug, Clone, PartialEq)]
-struct Hero {
-    r#type: String,
-    pets: Vec<Pet>,
-    pos: Pos,
-    stats: BTreeMap<String, i64>,
-}
-
-fn hero() -> Hero {
-    Hero {
-        r#type: "knight".into(),
-        pets: vec![
-            Pet::None,
-            Pet::Cat { lives: 9 },
-            Pet::Dog("Rex".into(), None),
-        ],
-        pos: Pos(1.0, -2.5),
-        stats: [("str".to_string(), 3)].into(),
-    }
-}
+use upsave::{
+    Frozen, LoadOptions, Meta, Migration, Migrations, Schema, Value, decode_dynamic,
+    encode_dynamic, migrate_frozen,
+};
 
 #[test]
-fn a_frozen_struct_is_a_value_of_its_schema() {
-    let value = hero().into_value();
-    let schema = Hero::schema();
-    let decoded = decode_value(&schema, &encode_value(&schema, &value).unwrap()).unwrap();
-    assert_eq!(decoded, value);
-    assert_eq!(Hero::from_value(decoded), Ok(hero()));
-}
-
-#[test]
-fn fields_and_variants_are_named_as_in_the_schema() {
-    let fields = |pairs: &[(&str, Value)]| -> BTreeMap<String, Value> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.clone()))
-            .collect()
-    };
+fn primitives_and_containers_go_through_values() {
+    let map: BTreeMap<String, Vec<Option<i8>>> = [("a".to_string(), vec![Some(-1), None])].into();
     assert_eq!(
-        Pet::Dog("Rex".into(), Some(2)).into_value(),
-        Value::Enum {
-            variant: "Dog".into(),
-            fields: fields(&[("0", Value::String("Rex".into())), ("1", Value::UInt(2))]),
-        }
+        map.clone().into_value(),
+        Value::Map(vec![(
+            Value::String("a".into()),
+            Value::List(vec![Value::Int(-1), Value::Null])
+        )])
     );
+    assert_eq!(BTreeMap::from_value(map.clone().into_value()), Ok(map));
+    assert_eq!(u64::MAX.into_value(), Value::UInt(u64::MAX));
+    assert_eq!(1.5f32.into_value(), Value::Float(1.5));
+    assert_eq!(f32::from_value(Value::Float(1.5)), Ok(1.5));
+    assert_eq!(bool::from_value(Value::Bool(true)), Ok(true));
     assert_eq!(
-        Pos(1.0, 2.0).into_value(),
-        Value::Struct(fields(&[
-            ("0", Value::Float(1.0)),
-            ("1", Value::Float(2.0))
-        ]))
+        i64::from_value(Value::UInt(7)),
+        Ok(7),
+        "any integer in range"
     );
-    let Value::Struct(hero) = hero().into_value() else {
-        panic!("not a struct")
-    };
-    assert!(hero.contains_key("type"), "raw identifiers without r#");
 }
 
 #[test]
-fn a_value_of_another_shape_is_rejected() {
-    let unknown = Value::Enum {
-        variant: "Fish".into(),
-        fields: BTreeMap::new(),
+fn a_value_of_another_type_is_rejected() {
+    assert!(u8::from_value(Value::Int(256)).is_err());
+    assert!(u8::from_value(Value::Int(-1)).is_err());
+    assert!(String::from_value(Value::Int(1)).is_err());
+    assert!(Vec::<u8>::from_value(Value::Null).is_err());
+}
+
+fn schema(root: &str) -> Schema {
+    Schema::from_json(&format!(r#"{{"root":{root},"types":{{}}}}"#)).unwrap()
+}
+
+fn widen(old: Vec<u16>) -> Vec<Option<u32>> {
+    old.into_iter().map(|n| Some(n as u32 * 2)).collect()
+}
+
+#[test]
+fn a_typed_function_migrates_a_value() {
+    let migration = |version, schema, migrate| Migration {
+        version,
+        name: "step".into(),
+        schema,
+        destructive: false,
+        migrate,
     };
-    assert!(Pet::from_value(unknown).is_err());
-    assert!(Pos::from_value(Value::Struct(BTreeMap::new())).is_err());
-    assert!(Hero::from_value(Value::Null).is_err());
+    let v1 = Migrations::new(vec![migration(1, schema(r#"{"list":"u16"}"#), None)]).unwrap();
+    let both = Migrations::new(vec![
+        migration(1, schema(r#"{"list":"u16"}"#), None),
+        migration(
+            2,
+            schema(r#"{"list":{"option":"u32"}}"#),
+            Some(migrate_frozen(widen)),
+        ),
+    ])
+    .unwrap();
+
+    let old = vec![1u16, 2].into_value();
+    let bytes = encode_dynamic(&old, &Meta::default(), Default::default(), &v1).unwrap();
+    let loaded = decode_dynamic(&bytes, &both, &LoadOptions::default()).unwrap();
+    assert_eq!(
+        Vec::<Option<u32>>::from_value(loaded.value),
+        Ok(vec![Some(2), Some(4)])
+    );
 }
