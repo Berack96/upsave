@@ -1,4 +1,4 @@
-# Manual: release `vX.Y.Z` from a preview tag, prune older preview tags, and publish to crates.io.
+# Manual: release `vX.Y.Z` from a preview tag, prune preview tags, and publish to crates.io.
 name: Release
 
 on:
@@ -50,28 +50,34 @@ jobs:
         env:
           TAG: ${{ needs.release.outputs.tag }}
         run: |
-          version="${TAG#v}"
-          python3 -c '
-          import pathlib, re, sys
-          v = sys.argv[1]
-          root = pathlib.Path("Cargo.toml")
-          text, n = re.subn(r"(?m)^version = \"[^\"]+\"$", f"version = \"{v}\"", root.read_text(), count=1)
-          assert n == 1, "workspace version not updated in Cargo.toml"
-          for dep in ("upsave-core", "upsave-derive"):
-              text, n = re.subn(
-                  rf"(?m)^({dep} = \{{[^\n]*version = \")[^\"]+(\")",
-                  rf"\g<1>{v}\g<2>",
-                  text,
-                  count=1,
-              )
-              assert n == 1, f"{dep} version not updated in Cargo.toml"
-          root.write_text(text)
-          ' "$version"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import re
+
+          tag = os.environ["TAG"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+              raise SystemExit(f"Invalid release tag: {tag}")
+          version = tag[1:]
+          manifest = pathlib.Path("Cargo.toml")
+          text = manifest.read_text()
+          text, package_count = re.subn(
+              r'(?m)^version = "[^"]+"$', f'version = "{version}"', text
+          )
+          text, dependency_count = re.subn(
+              r'(?m)^(upsave = \{[^\n]*version = ")[^"]+(")',
+              rf'\g<1>{version}\g<2>',
+              text,
+          )
+          if (package_count, dependency_count) != (1, 1):
+              raise SystemExit("Expected one workspace version and one upsave dependency version")
+          manifest.write_text(text)
+          PY
 
       - id: auth
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
 
-      - name: Publish workspace crates
+      - name: Publish Rust packages
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --workspace --allow-dirty
+        run: cargo publish -p upsave -p upsave-derive --allow-dirty

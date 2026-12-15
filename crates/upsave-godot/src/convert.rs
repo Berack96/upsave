@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use godot::classes::{Object, ProjectSettings, Script};
 use godot::prelude::*;
-use upsave_core::{Field, Schema, Type, TypeDef, Value};
+use upsave::{Field, Schema, Type, TypeDef, Value};
 
 type Converted<T> = Result<T, String>;
 

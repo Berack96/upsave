@@ -27,14 +27,12 @@ When committed work is explicitly requested (a feature, a fix, or other work str
 The [README.md](../README.md) at the root is the source of general knowledge about the repository (structure, setup, workflow), while the product info of each project lives **only** in its README. When you need to understand *what* a project does or *why*, read its README (and the code), not this file.
 
 Projects in the repository:
-- **`crates/upsave-core`**: container, formats, digests, encryption, migration engine; no engine dependencies.
-- **`crates/upsave-derive`**: proc-macro `#[derive(Saveable)]`.
-- **`crates/upsave`**: Rust facade (core + derive), the crate games use.
-- **`crates/upsave-cli`**: the `upsave` command line tool.
+- **`crates/upsave`**: Rust save engine in `src/core` and the optional `upsave` CLI in `src/bin/upsave`.
+- **`crates/upsave-derive`**: proc macros that reuse the schema and validation from `upsave`.
 - **`crates/upsave-godot`**: GDExtension that exposes the core to GDScript.
 - **`crates/upsave-ffi`**: C ABI of the core, used by the C# bindings.
 
-Until the README exists, `PLAN.md` describes the design and the development phases.
+`PLAN.md` describes the design and the development phases.
 
 This CLAUDE.md is only an operational map to find your way around: where things are, how to run them, which constraints to respect.
 

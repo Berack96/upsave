@@ -1,0 +1,7 @@
+error: symbol `upsave_two_Saveable_types_are_named_Stats` is already defined
+ --> tests/names/same_name.rs:9:14
+  |
+9 |     #[derive(upsave_derive::Saveable)]
+  |              ^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the derive macro `upsave_derive::Saveable` (in Nightly builds, run with -Z macro-backtrace for more info)

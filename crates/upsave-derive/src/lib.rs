@@ -10,7 +10,7 @@ use syn::ext::IdentExt;
 use syn::{
     Attribute, Data, DeriveInput, GenericArgument, Ident, LitStr, PathArguments, parse_macro_input,
 };
-use upsave_core::{Field, Schema, Type, TypeDef, Variant};
+use upsave::{Field, Schema, Type, TypeDef, Variant};
 
 /// Implements `upsave::Saveable` for a struct or an enum whose fields are `Saveable`.
 ///

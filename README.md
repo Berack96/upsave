@@ -19,11 +19,12 @@ Save system for games with versioned schema migrations, atomic writes, backup ro
 
 ## Installation
 
-Add `upsave` to your crate and install the CLI tool:
+Add the library and macros to your game and install the CLI tool:
 
 ```bash
-cargo add upsave
-cargo install upsave-cli
+cargo add upsave upsave-derive
+cargo add serde --features derive
+cargo install upsave --features cli
 ```
 
 ## Quick Start
@@ -32,7 +33,7 @@ cargo install upsave-cli
 
 ```rust
 use serde::{Deserialize, Serialize};
-use upsave::Saveable;
+use upsave_derive::Saveable;
 
 #[derive(Saveable, Serialize, Deserialize)]
 pub struct GameState {
@@ -51,7 +52,7 @@ upsave makemigrations
 3. Save and load with automatic migration:
 
 ```rust
-let migrations = upsave::include_migrations!("upsave/migrations")?;
+let migrations = upsave_derive::include_migrations!("upsave/migrations")?;
 let state = GameState {
     player: "Ada".into(),
     level: 3,
@@ -78,21 +79,20 @@ When `GameState` changes, compilation fails until you run `upsave makemigrations
 
 | Crate | Purpose |
 | --- | --- |
-| [`upsave`](crates/upsave) | Main Rust facade (`upsave-core` + `upsave-derive`) |
-| [`upsave-core`](crates/upsave-core) | Container, formats, digests, encryption, and migration engine |
+| [`upsave`](crates/upsave) | Save engine and optional `upsave` CLI (`init`, `makemigrations`, `migrate`, `inspect`, `verify`) |
 | [`upsave-derive`](crates/upsave-derive) | Proc-macros `#[derive(Saveable)]`, `#[derive(Frozen)]`, and `include_migrations!` |
-| [`upsave-cli`](crates/upsave-cli) | `upsave` CLI (`init`, `makemigrations`, `migrate`, `inspect`, `verify`) |
 
-## Feature Flags (`upsave-core`)
+## Feature Flags (`upsave`)
 
 | Feature | Description |
 | --- | --- |
+| `cli` | Build the `upsave` command with all save formats and encryption |
 | `zstd` | Enable `Compression::Small` (zstd) |
 | `ron` | Enable RON text format |
 | `msgpack` | Enable MessagePack format |
 | `toml` | Enable TOML text format |
 | `encrypt` | Enable XChaCha20-Poly1305 encryption (`KeyRing`, `*_encrypted` helpers) |
-| `glam` | Implement `Saveable` for `glam` math types (also forwarded by `upsave`) |
+| `glam` | Implement `Saveable` for `glam` math types |
 
 ## License
 

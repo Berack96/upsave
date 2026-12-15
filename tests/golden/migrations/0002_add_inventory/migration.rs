@@ -1,5 +1,5 @@
 pub mod v1 {
-    #[derive(upsave::Frozen)]
+    #[derive(upsave_derive::Frozen)]
     pub struct Player {
         pub name: String,
         pub hp: i32,
@@ -8,7 +8,7 @@ pub mod v1 {
 }
 
 pub mod v2 {
-    #[derive(upsave::Frozen)]
+    #[derive(upsave_derive::Frozen)]
     pub struct Player {
         pub name: String,
         pub hp: i32,
