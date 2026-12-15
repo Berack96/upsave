@@ -6,13 +6,20 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+documentation = "https://docs.rs/upsave"
+keywords = ["gamedev", "save", "serialization", "migrations", "godot"]
+categories = ["game-development", "encoding"]
 
 [dependencies]
-upsave-core = { version = "0.0.0", path = "../upsave-core" }
-upsave-derive = { version = "0.0.0", path = "../upsave-derive" }
+upsave-core = { workspace = true }
+upsave-derive = { workspace = true }
 
 [features]
 glam = ["upsave-core/glam"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [dev-dependencies]
 glam = { version = "0.34.3", features = ["serde"] }
