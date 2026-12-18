@@ -8,3 +8,7 @@ edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
 repository = "https://github.com/Berack96/upsave"
+
+[workspace.dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+upsave = { version = "0.0.0", path = "crates/upsave" }

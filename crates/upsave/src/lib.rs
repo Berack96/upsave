@@ -1,4 +1,9 @@
 //! Save system for games with versioned migrations.
+//!
+//! Use the companion `upsave-derive` package for the `Saveable` and `Frozen`
+//! derives and the `include_migrations!` macro. Enable the `cli` feature to build
+//! the `upsave` command.
 
-pub use upsave_core::*;
-pub use upsave_derive::{Frozen, Saveable, include_migrations};
+mod core;
+
+pub use core::*;
