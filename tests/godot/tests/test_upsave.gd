@@ -109,6 +109,24 @@ func test_an_old_file_is_migrated_with_gdscript() -> void:
 	done()
 
 
+func test_migrations_use_version_order_for_their_input_schemas() -> void:
+	save_v1()
+	var upsave := kit()
+	var migrations: Array[SaveMigration] = upsave.migrations.migrations
+	upsave.migrations.migrations = [migrations[0], migrations[2], migrations[1]]
+
+	var result := upsave.load(path(), {"allow_destructive": true, "rewrite": true})
+	check_eq(result.error, Upsave.OK, "load: %s" % result.message)
+	var data := result.data as PlayerData
+	check(data != null, "the data is a PlayerData")
+	if data != null:
+		check_eq(data.hp, 30, "hp from version 1")
+		check_eq(data.inventory, [] as Array[int], "inventory from version 2")
+	check_eq(upsave.read_meta(path()).version, 3, "version after the rewrite")
+	check_eq(upsave.migrations.migrations[1].version, 3, "resource order is preserved")
+	done()
+
+
 func test_a_destructive_migration_needs_the_flag() -> void:
 	save_v1()
 	var before := FileAccess.get_file_as_bytes(path())

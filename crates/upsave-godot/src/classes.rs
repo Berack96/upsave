@@ -402,9 +402,11 @@ impl Upsave {
         let Some(migrations) = &self.migrations else {
             return Err(Error::MissingMigration { version: 1 });
         };
+        let mut ordered: Vec<_> = migrations.bind().migrations.iter_shared().collect();
+        ordered.sort_by_key(|migration| migration.bind().version);
         let mut list = Vec::new();
         let mut previous: Option<Schema> = None;
-        for migration in migrations.bind().migrations.iter_shared() {
+        for migration in ordered {
             let m = migration.bind();
             let version = u16::try_from(m.version)
                 .map_err(|_| Error::InvalidSchema(format!("version {} out of range", m.version)))?;
