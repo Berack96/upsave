@@ -7,3 +7,7 @@
 mod core;
 
 pub use core::*;
+
+#[cfg(feature = "glam")]
+#[doc(hidden)]
+pub use glam;

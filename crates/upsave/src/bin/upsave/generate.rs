@@ -194,6 +194,10 @@ fn rust(ty: &Type, module: &str) -> Result<String, String> {
         | Type::F32
         | Type::F64 => format!("{ty:?}").to_lowercase(),
         Type::String => "String".into(),
+        Type::Vector2 => "::upsave::glam::Vec2".into(),
+        Type::Vector3 => "::upsave::glam::Vec3".into(),
+        Type::Vector4 => "::upsave::glam::Vec4".into(),
+        Type::Quaternion => "::upsave::glam::Quat".into(),
         Type::Option(inner) => format!("Option<{}>", rust(inner, module)?),
         Type::List(inner) => format!("Vec<{}>", rust(inner, module)?),
         Type::Map(key, value) => format!(
