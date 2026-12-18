@@ -44,7 +44,7 @@ pub fn write_with_backups(path: impl AsRef<Path>, bytes: &[u8], backups: u32) ->
                 result => result?,
             }
         }
-        fs::write(backup_path(path, 1), current)?;
+        write_atomic(backup_path(path, 1), &current)?;
     }
     write_atomic(path, bytes)
 }
