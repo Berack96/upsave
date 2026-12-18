@@ -82,12 +82,12 @@ pub struct Player {
 
 /// A package `package` whose library `game` has the saved type `game::Player`. Each test has its
 /// own package name: the packages share a target folder.
-fn game(package: &str) -> tempfile::TempDir {
+fn game(package: &str, features: &[&str]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let upsave = repo("crates/upsave").canonicalize().unwrap();
     let derive = repo("crates/upsave-derive").canonicalize().unwrap();
     let manifest = format!(
-        "[package]\nname = {package:?}\nedition = \"2024\"\n\n[lib]\nname = \"game\"\n\n[dependencies]\nupsave = {{ path = {:?} }}\nupsave-derive = {{ path = {:?} }}\n",
+        "[package]\nname = {package:?}\nedition = \"2024\"\n\n[lib]\nname = \"game\"\n\n[dependencies]\nupsave = {{ path = {:?}, features = {features:?} }}\nupsave-derive = {{ path = {:?} }}\n",
         upsave.to_str().unwrap(),
         derive.to_str().unwrap()
     );
@@ -123,7 +123,7 @@ fn v1_save(game: &Path, name: &str) -> Vec<u8> {
 
 #[test]
 fn makemigrations_and_migrate_on_a_package() {
-    let dir = game("game_migrate");
+    let dir = game("game_migrate", &[]);
     let game = dir.path();
     stdout(&upsave(game, &["init", "game::Player"]));
     assert!(game.join("upsave/migrations").is_dir());
@@ -190,7 +190,7 @@ pub struct Player {
 
 #[test]
 fn makemigrations_reads_the_declared_renames() {
-    let dir = game("game_renames");
+    let dir = game("game_renames", &[]);
     let game = dir.path();
     stdout(&upsave(game, &["init", "game::Player"]));
     let text = stdout(&upsave(game, &["init", "game::Player"]));
@@ -219,4 +219,67 @@ fn makemigrations_reads_the_declared_renames() {
     let output = upsave(game, &["migrate", "missing"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("missing"));
+}
+
+#[cfg(feature = "glam")]
+#[test]
+fn makemigrations_preserves_glam_fields_when_migrating_a_save() {
+    use glam::{Quat, Vec2, Vec3, Vec4};
+
+    let dir = game("game_glam", &["glam"]);
+    let game = dir.path();
+    let manifest = game.join("Cargo.toml");
+    let mut cargo = fs::read_to_string(&manifest).unwrap();
+    cargo.push_str(
+        "game_math = { package = \"glam\", version = \"0.34.3\", features = [\"serde\"] }\n",
+    );
+    fs::write(manifest, cargo).unwrap();
+
+    let v1 = "
+use game_math::{Quat, Vec2, Vec3, Vec4};
+
+#[derive(upsave_derive::Saveable)]
+pub struct Player {
+    pub offset: Vec2,
+    pub position: Vec3,
+    pub tint: Vec4,
+    pub rotation: Quat,
+}
+";
+    let source = game.join("src/lib.rs");
+    fs::write(&source, v1).unwrap();
+    stdout(&upsave(game, &["init", "game::Player"]));
+    stdout(&upsave(game, &["makemigrations"]));
+
+    let json = fs::read_to_string(game.join("upsave/migrations/0001_init/schema.json")).unwrap();
+    let header = upsave::Header {
+        schema_version: 1,
+        schema_hash: Schema::from_json(&json).unwrap().hash(),
+        ..Default::default()
+    };
+    let offset = Vec2::new(1.0, -2.0);
+    let position = Vec3::new(3.0, -4.0, 5.0);
+    let tint = Vec4::new(0.25, 0.5, 0.75, 1.0);
+    let rotation = Quat::from_rotation_x(1.0);
+    let bytes = upsave::encode(
+        &(offset, position, tint, rotation),
+        &Meta::default(),
+        &header,
+    )
+    .unwrap();
+    fs::create_dir(game.join("saves")).unwrap();
+    let save = game.join("saves/player.sav");
+    fs::write(&save, bytes).unwrap();
+
+    let v2 = v1.replace(
+        "pub rotation: Quat,",
+        "pub rotation: Quat,\n    pub score: u32,",
+    );
+    fs::write(source, v2).unwrap();
+    stdout(&upsave(game, &["makemigrations", "add_score"]));
+    stdout(&upsave(game, &["migrate", "saves"]));
+
+    let loaded = upsave::decode::<(Vec2, Vec3, Vec4, Quat, u32)>(&fs::read(save).unwrap()).unwrap();
+    assert_eq!(loaded.header.schema_version, 2);
+    assert_eq!(loaded.value, (offset, position, tint, rotation, 0));
 }

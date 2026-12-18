@@ -78,6 +78,35 @@ impl Frozen for f64 {
     }
 }
 
+#[cfg(feature = "glam")]
+macro_rules! glam_frozen {
+    ($($ty:ty => [$($component:ident),+]),+ $(,)?) => {$(
+        impl Frozen for $ty {
+            fn from_value(value: Value) -> Result<Self, String> {
+                let Value::List(components) = value else {
+                    return mismatch(stringify!($ty), &value);
+                };
+                let [$($component),+] = components
+                    .try_into()
+                    .map_err(|_| format!("invalid component count for {}", stringify!($ty)))?;
+                Ok(Self::from_array([$(f32::from_value($component)?),+]))
+            }
+
+            fn into_value(self) -> Value {
+                Value::List(self.to_array().into_iter().map(Frozen::into_value).collect())
+            }
+        }
+    )+};
+}
+
+#[cfg(feature = "glam")]
+glam_frozen!(
+    glam::Vec2 => [x, y],
+    glam::Vec3 => [x, y, z],
+    glam::Vec4 => [x, y, z, w],
+    glam::Quat => [x, y, z, w],
+);
+
 impl Frozen for bool {
     fn from_value(value: Value) -> Result<Self, String> {
         match value {
