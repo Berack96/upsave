@@ -88,6 +88,22 @@ fn write_with_backups_rotates_them() {
 }
 
 #[test]
+fn failed_backup_write_preserves_the_main_save_and_previous_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = slot(&dir);
+    write_with_backups(&path, &save_file(1), 1).unwrap();
+    write_with_backups(&path, &save_file(2), 1).unwrap();
+    fs::create_dir(dir.path().join("slot1.sav.bak1.tmp")).unwrap();
+
+    assert!(matches!(
+        write_with_backups(&path, &save_file(3), 1),
+        Err(Error::Io(_))
+    ));
+    assert_eq!(value_at(&path), 2);
+    assert_eq!(value_at(&backup_path(&path, 1)), 1);
+}
+
+#[test]
 fn first_write_makes_no_backup() {
     let dir = tempfile::tempdir().unwrap();
     let path = slot(&dir);
