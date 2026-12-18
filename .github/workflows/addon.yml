@@ -38,7 +38,7 @@ jobs:
                 target/x86_64-apple-darwin/release/libupsave_godot.dylib
     permissions:
       contents: read
-    uses: Berack96/workflows/.github/workflows/test.yml@v1.3.0
+    uses: Berack96/workflows/.github/workflows/test.yml@v1.4.0
     with:
       runs-on: ${{ matrix.runs-on }}
       mise: true

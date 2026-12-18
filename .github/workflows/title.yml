@@ -11,7 +11,7 @@ jobs:
   title:
     name: Title
     if: ${{ !github.event.pull_request.draft }}
-    uses: Berack96/workflows/.github/workflows/pr-title.yml@v1.3.0
+    uses: Berack96/workflows/.github/workflows/pr-title.yml@v1.4.0
     # Mandatory scope: a crate, the Godot addon, or `repo` for cross-cutting changes.
     with:
       pattern: '^(feat|fix|refactor|docs|test|chore|ci)\((core|derive|cli|godot|addon|repo)\)!?: .+'
