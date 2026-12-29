@@ -14,6 +14,11 @@ mod saveable;
 mod schema;
 mod value;
 
+#[doc(hidden)]
+pub use container::encode_payload as encode_binary_payload;
+#[cfg(feature = "encrypt")]
+#[doc(hidden)]
+pub use container::encode_payload_encrypted as encode_binary_payload_encrypted;
 pub use container::{
     CONTAINER_VERSION, Compression, DEFAULT_MAX_PAYLOAD, Format, HEADER_LEN, Header, Limits,
     Loaded, MAGIC, Meta, decode, decode_with, encode, encode_with, read_meta, read_meta_with,

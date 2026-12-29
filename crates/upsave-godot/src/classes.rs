@@ -10,13 +10,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use godot::classes::{Json, Object, ProjectSettings};
 use godot::prelude::*;
 use upsave::{
-    Compression, Error, Format, KeyRing, Limits, LoadOptions, Meta, MigrateFn, Migration,
+    Compression, Error, Format, Header, KeyRing, Limits, LoadOptions, Meta, MigrateFn, Migration,
     Migrations, Schema, Value, backup_path, decode_dynamic, decode_dynamic_encrypted,
-    encode_dynamic_encrypted, encode_dynamic_with, load_dynamic, load_dynamic_encrypted,
-    write_with_backups_encrypted, write_with_backups_with,
+    encode_binary_payload, encode_binary_payload_encrypted, encode_dynamic_encrypted,
+    encode_dynamic_with, load_dynamic, load_dynamic_encrypted, write_with_backups_encrypted,
+    write_with_backups_with,
 };
 
-use crate::convert::{to_objects, to_value, to_variant};
+use crate::convert::{encode_variant, to_objects, to_value, to_variant};
 
 /// Base of the classes whose `@export` properties are saved.
 #[derive(GodotClass)]
@@ -196,8 +197,6 @@ impl Upsave {
             let schema = chain
                 .schema(latest)
                 .expect("a chain has its latest version");
-            let value =
-                to_value(schema, &schema.root, &data.to_variant()).map_err(Error::Encode)?;
             let format = match self.format {
                 Self::FORMAT_BINARY => Format::Binary,
                 Self::FORMAT_JSON => Format::Json,
@@ -212,17 +211,45 @@ impl Upsave {
             let meta = meta_from(&meta);
             let limits = self.limits().map_err(Error::Encode)?;
             let keys = self.key_ring().map_err(Error::Encode)?;
-            let bytes = match &keys {
-                Some(keys) => encode_dynamic_encrypted(
-                    &value,
-                    &meta,
-                    format,
-                    compression,
-                    &chain,
-                    keys,
-                    &limits,
-                )?,
-                None => encode_dynamic_with(&value, &meta, format, compression, &chain, &limits)?,
+            let bytes = match format {
+                Format::Binary => {
+                    let payload = encode_variant(schema, &data.to_variant(), &limits)?;
+                    let header = Header {
+                        format,
+                        compression,
+                        schema_version: latest,
+                        schema_hash: schema.hash(),
+                    };
+                    match &keys {
+                        Some(keys) => encode_binary_payload_encrypted(
+                            &payload, &meta, &header, keys, &limits,
+                        )?,
+                        None => encode_binary_payload(&payload, &meta, &header, &limits)?,
+                    }
+                }
+                _ => {
+                    let value = to_value(schema, &schema.root, &data.to_variant())
+                        .map_err(Error::Encode)?;
+                    match &keys {
+                        Some(keys) => encode_dynamic_encrypted(
+                            &value,
+                            &meta,
+                            format,
+                            compression,
+                            &chain,
+                            keys,
+                            &limits,
+                        )?,
+                        None => encode_dynamic_with(
+                            &value,
+                            &meta,
+                            format,
+                            compression,
+                            &chain,
+                            &limits,
+                        )?,
+                    }
+                }
             };
             let backups = u32::try_from(self.backups).map_err(|_| {
                 Error::Encode(format!("backups must be 0 or more, not {}", self.backups))

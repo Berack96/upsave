@@ -410,7 +410,7 @@ pub(crate) fn verify_encrypted(bytes: &[u8], keys: &KeyRing, limits: &Limits) ->
 }
 
 /// Compresses an already serialized payload and wraps it in a container.
-pub(crate) fn encode_payload(
+pub fn encode_payload(
     payload: &[u8],
     meta: &Meta,
     header: &Header,
@@ -432,7 +432,7 @@ pub(crate) fn decode_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, M
 
 /// `encode_payload` with the payload encrypted by the current key of `keys`.
 #[cfg(feature = "encrypt")]
-pub(crate) fn encode_payload_encrypted(
+pub fn encode_payload_encrypted(
     payload: &[u8],
     meta: &Meta,
     header: &Header,
