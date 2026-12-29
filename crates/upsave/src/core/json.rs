@@ -1,8 +1,10 @@
 //! Dynamic values as the JSON `serde` writes and reads for the Rust types their schema describes.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::fmt;
 
-use serde::de::Deserialize;
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Error as _, SerializeMap};
 use serde::{Serialize, Serializer};
 use serde_json::value::RawValue;
@@ -143,6 +145,60 @@ struct Reader<'a> {
     budget: usize,
 }
 
+/// The items of an array, with empty keys, or the entries of an object: at most `max`, checked
+/// before collecting more.
+struct Entries<'a> {
+    max: usize,
+    too_many: &'a Cell<bool>,
+}
+
+type Texts<'de> = Vec<(String, &'de RawValue)>;
+
+impl Entries<'_> {
+    fn push<'de, E: serde::de::Error>(
+        &self,
+        entries: &mut Texts<'de>,
+        entry: (String, &'de RawValue),
+    ) -> std::result::Result<(), E> {
+        if entries.len() == self.max {
+            self.too_many.set(true);
+            return Err(E::custom("too many values"));
+        }
+        entries.push(entry);
+        Ok(())
+    }
+}
+
+impl<'de> Visitor<'de> for Entries<'_> {
+    type Value = Texts<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an array or an object")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(
+        self,
+        mut items: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(item) = items.next_element()? {
+            self.push(&mut entries, (String::new(), item))?;
+        }
+        Ok(entries)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(
+        self,
+        mut items: A,
+    ) -> std::result::Result<Self::Value, A::Error> {
+        let mut entries = Vec::new();
+        while let Some(entry) = items.next_entry()? {
+            self.push(&mut entries, entry)?;
+        }
+        Ok(entries)
+    }
+}
+
 fn parse<'a, T: Deserialize<'a>>(text: &'a str) -> Step<T> {
     serde_json::from_str(text).map_err(|e| Fail::new(e.to_string()))
 }
@@ -156,6 +212,27 @@ fn float<T: std::str::FromStr + Into<f64>>(text: &str) -> Step<Value> {
 }
 
 impl Reader<'_> {
+    /// The items of the array `text`, or the entries of the object `text` if `object`: no more
+    /// than the budget has room for.
+    fn entries<'a>(&self, text: &'a str, object: bool) -> Step<Texts<'a>> {
+        let too_many = Cell::new(false);
+        let entries = Entries {
+            max: self.budget / size_of::<Value>(),
+            too_many: &too_many,
+        };
+        let mut json = serde_json::Deserializer::from_str(text);
+        let result = match object {
+            true => json.deserialize_map(entries),
+            false => json.deserialize_seq(entries),
+        };
+        result
+            .and_then(|entries| json.end().map(|_| entries))
+            .map_err(|e| match too_many.get() {
+                true => Fail::too_large(),
+                false => Fail::new(e.to_string()),
+            })
+    }
+
     fn value(&mut self, ty: &Type, text: &str, depth: usize) -> Step<Value> {
         let depth = nest(ty, depth)?;
         // An option is one `Value`: the inner one, or `Null`.
@@ -181,18 +258,23 @@ impl Reader<'_> {
             | Type::Color
             | Type::Rect2
             | Type::Quaternion => {
-                let items: Vec<&RawValue> = parse(text)?;
+                let items = self.entries(text, false)?;
                 if components(ty) != Some(items.len()) {
                     return Err(Fail::new(format!("expected {ty:?}")));
                 }
-                self.list(&Type::F32, &items, depth)?
+                self.list(&Type::F32, items, depth)?
             }
             Type::Option(_) if text == "null" => Value::Null,
             Type::Option(inner) => self.value(inner, text, depth)?,
-            Type::List(inner) => self.list(inner, &parse::<Vec<_>>(text)?, depth)?,
+            Type::List(inner) => self.list(inner, self.entries(text, false)?, depth)?,
             Type::Map(key_ty, value_ty) => {
+                let texts = self.entries(text, true)?;
+                // Taken for all of them now, and given back to each one as it is read.
+                let each = 2 * size_of::<Value>();
+                spend(&mut self.budget, texts.len() * each)?;
                 let mut entries = Vec::new();
-                for (key, value) in parse::<BTreeMap<String, &RawValue>>(text)? {
+                for (key, value) in texts {
+                    self.budget += each;
                     let value = self
                         .value(value_ty, value.get(), depth)
                         .map_err(|f| f.at(key.clone()))?;
@@ -209,6 +291,12 @@ impl Reader<'_> {
                     entries.push((key, value));
                 }
                 entries.sort_by(|a, b| key_order(&a.0, &b.0));
+                if entries
+                    .windows(2)
+                    .any(|w| key_order(&w[0].0, &w[1].0).is_eq())
+                {
+                    return Err(Fail::new("the same key twice"));
+                }
                 Value::Map(entries)
             }
             Type::Ref(name) => match named(self.schema, name)? {
@@ -216,10 +304,10 @@ impl Reader<'_> {
                 TypeDef::Enum(variants) => {
                     let (variant, content) = match text.starts_with('"') {
                         true => (parse(text)?, None),
-                        false => parse::<BTreeMap<String, &RawValue>>(text)?
-                            .pop_first()
-                            .map(|(variant, content)| (variant, Some(content)))
-                            .ok_or_else(|| Fail::new(format!("expected a variant of {name}")))?,
+                        false => match <[_; 1]>::try_from(self.entries(text, true)?) {
+                            Ok([(variant, content)]) => (variant, Some(content)),
+                            _ => return Err(Fail::new(format!("expected a variant of {name}"))),
+                        },
                     };
                     let Some(found) = variants.iter().find(|v| v.name == variant) else {
                         return Err(Fail::new(format!("{name} has no variant {variant}")));
@@ -239,9 +327,12 @@ impl Reader<'_> {
         Ok(Value::String(text))
     }
 
-    fn list(&mut self, ty: &Type, items: &[&RawValue], depth: usize) -> Step<Value> {
+    fn list(&mut self, ty: &Type, items: Texts, depth: usize) -> Step<Value> {
+        // Taken for all of them now, and given back to each one as it is read.
+        spend(&mut self.budget, items.len() * size_of::<Value>())?;
         let mut values = Vec::new();
-        for (i, item) in items.iter().enumerate() {
+        for (i, (_, item)) in items.iter().enumerate() {
+            self.budget += size_of::<Value>();
             values.push(
                 self.value(ty, item.get(), depth)
                     .map_err(|f| f.at(i.to_string()))?,
@@ -258,16 +349,17 @@ impl Reader<'_> {
     ) -> Step<BTreeMap<String, Value>> {
         let mut texts: BTreeMap<String, &str> = match fields {
             [only] if is_tuple(fields) => [(only.name.clone(), text)].into(),
-            _ if is_tuple(fields) => parse::<Vec<&RawValue>>(text)?
-                .into_iter()
+            _ if is_tuple(fields) => (self.entries(text, false)?.into_iter())
                 .enumerate()
-                .map(|(i, item)| (i.to_string(), item.get()))
+                .map(|(i, (_, item))| (i.to_string(), item.get()))
                 .collect(),
-            _ => parse::<BTreeMap<String, &RawValue>>(text)?
-                .into_iter()
+            _ => (self.entries(text, true)?.into_iter())
                 .map(|(name, item)| (name, item.get()))
                 .collect(),
         };
+        if let Some(extra) = texts.keys().find(|k| !fields.iter().any(|f| &f.name == *k)) {
+            return Err(Fail::new(format!("unknown field {extra}")));
+        }
         let mut values = BTreeMap::new();
         for field in fields {
             let Some(text) = texts.remove(&field.name) else {
@@ -278,9 +370,6 @@ impl Reader<'_> {
                 .map_err(|f| f.at(field.name.clone()))?;
             values.insert(field.name.clone(), value);
         }
-        match texts.keys().next() {
-            Some(extra) => Err(Fail::new(format!("unknown field {extra}"))),
-            None => Ok(values),
-        }
+        Ok(values)
     }
 }

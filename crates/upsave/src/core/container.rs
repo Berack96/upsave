@@ -14,6 +14,7 @@ use chacha20poly1305::aead::{Aead, Generate, Payload};
 #[cfg(feature = "encrypt")]
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
 
+use super::canonical::canonical_json;
 use crate::{Error, Result};
 
 pub const MAGIC: [u8; 4] = *b"UPSV";
@@ -669,6 +670,15 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
 /// digest, which the digest covers: compact JSON with sorted keys, or for RON the text without
 /// spacing.
 fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
+    if format == Format::Json {
+        #[derive(Deserialize)]
+        struct Head {
+            upsave: TextHeader,
+        }
+        let canonical = canonical_json(text).map_err(|_| Error::DigestMismatch)?;
+        let head: Head = serde_json::from_slice(text).map_err(|_| Error::WrongMagic)?;
+        return Ok((head.upsave, canonical));
+    }
     let doc: Result<serde_json::Value> = match format {
         #[cfg(feature = "ron")]
         Format::Ron => deserialize::<ron::Value>(format, text)

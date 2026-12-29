@@ -93,6 +93,13 @@ impl Fail {
         }
     }
 
+    pub(super) fn too_large() -> Fail {
+        Fail {
+            too_large: true,
+            ..Fail::new("the values take too much memory")
+        }
+    }
+
     pub(super) fn at(mut self, name: impl Into<String>) -> Fail {
         self.path.push(name.into());
         self
@@ -117,10 +124,7 @@ impl Fail {
 
 /// Takes `bytes` from the memory the decoded values may still use.
 pub(super) fn spend(budget: &mut usize, bytes: usize) -> Step {
-    *budget = budget.checked_sub(bytes).ok_or_else(|| Fail {
-        too_large: true,
-        ..Fail::new("the values take too much memory")
-    })?;
+    *budget = budget.checked_sub(bytes).ok_or_else(Fail::too_large)?;
     Ok(())
 }
 

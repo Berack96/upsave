@@ -1,5 +1,6 @@
 //! Container, formats, digests, encryption and migration engine of upsave.
 
+mod canonical;
 mod container;
 mod diff;
 mod error;
