@@ -72,23 +72,36 @@ uncompressed file is readable in an editor:
 ```json
 {
   "upsave": {
-    "container_version": 1,
+    "container_version": 2,
     "format": 1,
     "schema_version": 3,
     "schema_hash": "<32 hex digits>",
     "digest": "<16 hex digits>"
   },
-  "meta": { "slot_name": "Game 1", "...": "..." },
+  "meta": { "slot_name": "Game 1", "...": "...", "screenshot": "<base64>" },
   "data": { "...": "..." }
 }
 ```
 
-`digest` is the xxh3-64 of the canonical text of the document without `digest`: the document read
-without its types and written as compact JSON with sorted keys, so it covers the other fields of
-`upsave` too. Formatting changes do not alter it.
-RON read without its types loses struct and enum variant names, so in RON the canonical text is
-the RON text itself without the whitespace outside strings and chars: only spacing changes do not
-alter it, comments do.
+`container_version` is `2` in JSON and `1` in RON and TOML; the binary container has its own, `1`.
+JSON files of version 1 are still read, and anything that writes them again (`save_meta`, a
+migration with `rewrite`) writes version 2.
+
+`digest` is the xxh3-64 of the canonical text of the document, which covers the other fields of
+`upsave` too:
+
+| Format | Canonical text |
+|---|---|
+| JSON, version 2 or later; RON | The text without the whitespace outside strings (and chars), with an empty `digest` (`""`). Only spacing changes do not alter it: another order of the keys or another spelling of a number does, and comments in RON |
+| TOML; JSON, version 1 | The document read without its types and written as compact JSON with sorted keys, without `digest` |
+
+The first does not read the numbers, so it does not depend on how a parser rounds them. The second
+does: a version 1 JSON file with some `f64` gives `DigestMismatch` in a game where a crate enables
+the `float_roundtrip` feature of `serde_json`. A later version of the JSON document keeps the
+digest of version 2, so that a newer file is told from a damaged one.
+
+In JSON `screenshot` is a base64 string (RFC 4648, with padding), `null` if missing; a list of
+numbers, as in version 1, is read too. In RON and TOML it is a list of numbers.
 
 With compression, the whole document is compressed in the standard frame of the compressor. The
 reader recognizes the file from its first bytes: `UPSV` is the container, the LZ4 frame
@@ -112,7 +125,11 @@ formats binary and JSON, in the container or as a text document; the others give
 
 `data` is what `serde` writes for the Rust types of the schema: Godot value types are lists of their
 components, map keys are strings, an enum is the name of its variant or `{"Variant": content}`.
-JSON has no infinite or NaN numbers: `encode_dynamic_with` gives `Encode` for them.
+JSON has no infinite or NaN numbers: `encode_dynamic_with` gives `Encode` for them. Finite numbers
+come back exactly as they were, but for one: `serde` holds the numbers of untagged enums and
+flattened fields as `f64`, and there the `f32` `7.038531e-26` changes in its last bit. JSON nested more than 127 levels, document included, gives `Encode`
+in the typed functions, which could not read it back; dynamic values have only the limit of
+[Schema](#schema).
 
 ## Reading
 
@@ -221,5 +238,6 @@ file they write is encrypted by the current key. The backup stays as the origina
 ## Golden files
 
 `tests/golden/v1-*.sav` are files written by container version 1, one per compression, and
-`v1-player.sav` a file of version 1 of the schemas in `tests/golden/migrations/`. The tests check
-that they still load.
+`v1-player.sav` a file of version 1 of the schemas in `tests/golden/migrations/`. `v1-json-*.sav`
+and `v1-godot-*.sav` are JSON documents of version 1, written from Rust types and by the Godot
+addon. The tests check that they still load.

@@ -344,6 +344,48 @@ func test_a_json_file_in_clear_loads_with_keys_and_a_rewrite_encrypts_it() -> vo
 	done()
 
 
+## Copies a file of `tests/golden`, written when the JSON documents had version 1.
+func old_file(name: String) -> void:
+	var golden := ProjectSettings.globalize_path("res://").path_join("../golden").path_join(name)
+	var bytes := FileAccess.get_file_as_bytes(golden)
+	check(not bytes.is_empty(), "%s is there" % name)
+	write(path(), bytes)
+
+
+func container_version(file_path: String) -> int:
+	return JSON.parse_string(FileAccess.get_file_as_string(file_path))["upsave"]["container_version"]
+
+
+func test_files_with_the_screenshot_as_a_list_still_load() -> void:
+	var screenshot := PackedByteArray(range(256))
+	old_file("v1-godot-lz4.sav")
+	var result := kit().load(path(), {})
+	check_hp(result, 42, "current schema")
+	check_eq(result.data.stats, {"speed": 1.0 / 3.0, "luck": 0.00039430133835633677}, "stats")
+	check_eq(result.meta["screenshot"], screenshot, "screenshot")
+	check_eq(kit().verify(path()).error, Upsave.OK, "verify")
+
+	old_file("v1-godot-old.sav")
+	var old := FileAccess.get_file_as_bytes(path())
+	check_eq(container_version(path()), 1, "version of the golden file")
+	check_eq(kit().read_meta(path()).meta["screenshot"], screenshot, "read_meta")
+	check_hp(kit().load(path(), {"allow_destructive": true, "rewrite": true}), 30, "migrated")
+	check_eq(FileAccess.get_file_as_bytes(path() + ".v1.bak"), old, "backup")
+	check_eq(container_version(path()), 2, "version after the rewrite")
+	check(FileAccess.get_file_as_string(path()).contains(Marshalls.raw_to_base64(screenshot)), "base64")
+	result = kit().load(path(), {})
+	check_hp(result, 30, "load after the rewrite")
+	check_eq(result.meta["screenshot"], screenshot, "screenshot after the rewrite")
+
+	old_file("v1-godot-lz4.sav")
+	var upsave := kit()
+	upsave.backups = 1
+	save(upsave, 7)
+	write(path(), "{".to_utf8_buffer())
+	check_hp(upsave.load_or_recover(path(), {}), 42, "recovered from the backup")
+	done()
+
+
 func test_max_payload_limits_a_json_file() -> void:
 	save(kit())
 	var upsave := kit()

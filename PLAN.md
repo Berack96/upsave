@@ -190,8 +190,9 @@ authenticates.
 
 With JSON, RON or TOML the **whole file is text**: the header becomes an `upsave` object at the top
 of the document, with the same fields (hash and digest in hexadecimal), followed by `meta` and
-`data`. The digest covers the canonical text of `meta` + `data` (upsave's own deterministic
-serialization: sorted keys, fixed float format). TOML has its own limits (no `null`, no array at
+`data`. The digest covers the canonical text of the document: for JSON and RON the text without
+spacing, so that it does not depend on how numbers are parsed; for TOML compact JSON with sorted
+keys. TOML has its own limits (no `null`, no array at
 the root): the schema check reports them as an error if the schema cannot be represented.
 
 By default a text file is compressed as a whole, in the standard frame format of the chosen

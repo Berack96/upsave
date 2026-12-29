@@ -1,4 +1,4 @@
-//! The canonical text of a JSON document, which its digest covers.
+//! The canonical text of a JSON document of version 1, which its digest covers.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -34,13 +34,13 @@ static SORTED: LazyLock<bool> = LazyLock::new(|| {
 /// enables `arbitrary_precision`: otherwise it is a key like any other.
 const NUMBER: &str = "$serde_json::private::Number";
 
-static ARBITRARY_PRECISION: LazyLock<bool> = LazyLock::new(|| {
+pub(super) static ARBITRARY_PRECISION: LazyLock<bool> = LazyLock::new(|| {
     let json = format!(r#"{{"{NUMBER}":"1"}}"#);
     serde_json::from_str::<serde_json::Value>(&json).is_ok_and(|value| value.is_number())
 });
 
 /// A `Value` reads an object that starts with this key as the JSON in its string.
-const RAW: &str = "$serde_json::private::RawValue";
+pub(super) const RAW: &str = "$serde_json::private::RawValue";
 
 /// Writes to `out` the value it reads.
 struct Canonical<'a> {

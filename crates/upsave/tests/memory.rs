@@ -33,17 +33,18 @@ static ALLOCATOR: Counting = Counting;
 const LIMIT: usize = 4 * 1024 * 1024;
 
 /// A compressed JSON save with the digest of its content, whose data is `count` times `item`.
-fn crafted(item: &str, count: usize, schema: &Schema) -> Vec<u8> {
+fn crafted(version: u8, item: &str, count: usize, schema: &Schema) -> Vec<u8> {
     let hash: String = schema.hash().iter().map(|b| format!("{b:02x}")).collect();
     let data = format!("[{}{item}]", format!("{item},").repeat(count - 1));
     let meta = r#"{"fields":{},"play_time_secs":0,"saved_at":0,"screenshot":null,"slot_name":""}"#;
     let text = |digest: &str| {
         format!(
-            r#"{{"data":{data},"meta":{meta},"upsave":{{"container_version":1,{digest}"format":1,"schema_hash":"{hash}","schema_version":1}}}}"#
+            r#"{{"data":{data},"meta":{meta},"upsave":{{"container_version":{version},{digest}"format":1,"schema_hash":"{hash}","schema_version":1}}}}"#
         )
     };
     // Written as the canonical text already.
-    let digest = xxhash_rust::xxh3::xxh3_64(text("").as_bytes());
+    let without = if version == 1 { "" } else { r#""digest":"","# };
+    let digest = xxhash_rust::xxh3::xxh3_64(text(without).as_bytes());
     let mut lz4 = lz4_flex::frame::FrameEncoder::new(Vec::new());
     lz4.write_all(text(&format!(r#""digest":"{digest:016x}","#)).as_bytes())
         .unwrap();
@@ -57,10 +58,10 @@ fn a_crafted_json_file_takes_a_few_times_the_limit() {
         (r#"{"":0}"#, r#"{"list":{"map":["string","u8"]}}"#),
         ("[0]", r#"{"list":{"list":"u8"}}"#),
     ];
-    for (item, ty) in types {
+    for (version, (item, ty)) in [1, 2].into_iter().flat_map(|v| types.map(|t| (v, t))) {
         let schema = Schema::from_json(&format!(r#"{{"root":{ty},"types":{{}}}}"#)).unwrap();
         // Just under the limit, as text.
-        let bytes = crafted(item, (LIMIT - 1000) / (item.len() + 1), &schema);
+        let bytes = crafted(version, item, (LIMIT - 1000) / (item.len() + 1), &schema);
         assert!(bytes.len() < LIMIT / 100, "{item}: {} bytes", bytes.len());
         let chain = Migrations::new(vec![Migration {
             version: 1,
@@ -91,7 +92,10 @@ fn a_crafted_json_file_takes_a_few_times_the_limit() {
                 "{item}"
             );
         });
-        println!("{item}: read_meta {read:.1}, load {load:.1} times the limit");
-        assert!(read < 8.0 && load < 8.0, "{item}: {read:.1} and {load:.1}");
+        println!("version {version}, {item}: read_meta {read:.1}, load {load:.1} times the limit");
+        assert!(
+            read < 8.0 && load < 8.0,
+            "version {version}, {item}: {read:.1} and {load:.1}"
+        );
     }
 }

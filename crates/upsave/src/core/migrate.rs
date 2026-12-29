@@ -4,16 +4,16 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::container::{decode_payload, encode_payload, is_save};
+use super::container::{decode_payload, encode_payload, encode_text, is_save};
 #[cfg(feature = "encrypt")]
-use super::container::{decode_payload_encrypted, encode_payload_encrypted};
+use super::container::{decode_payload_encrypted, encode_payload_encrypted, serialize};
 use super::json::{Typed, decode_json};
 use super::value::memory;
 #[cfg(feature = "encrypt")]
 use crate::KeyRing;
 use crate::{
     Compression, Error, Format, Header, Limits, Loaded, Meta, Result, Schema, Value,
-    decode_value_with, encode_value, encode_with, write_atomic,
+    decode_value_with, encode_value, write_atomic,
 };
 
 /// Converts the value of version `N - 1` into the value of version `N`.
@@ -149,7 +149,7 @@ pub fn encode_dynamic_with(
 ) -> Result<Vec<u8>> {
     let (header, payload, typed) = latest(value, format, compression, migrations, limits)?;
     match format {
-        Format::Json => encode_with(&typed, meta, &header, limits),
+        Format::Json => encode_text(&typed, meta, &header, limits, usize::MAX),
         _ => encode_payload(&payload, meta, &header, limits),
     }
 }
@@ -167,7 +167,10 @@ pub fn encode_dynamic_encrypted(
 ) -> Result<Vec<u8>> {
     let (header, payload, typed) = latest(value, format, compression, migrations, limits)?;
     match format {
-        Format::Json => crate::encode_encrypted_with(&typed, meta, &header, keys, limits),
+        Format::Json => {
+            let payload = serialize(format, &typed)?;
+            encode_payload_encrypted(&payload, meta, &header, keys, limits)
+        }
         _ => encode_payload_encrypted(&payload, meta, &header, keys, limits),
     }
 }
