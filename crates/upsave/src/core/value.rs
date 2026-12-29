@@ -80,6 +80,23 @@ pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Resu
     Ok(value)
 }
 
+/// Checks `bytes` against `schema` and `limits` like `decode_value_with`, without building `Value`s.
+pub(super) fn check_value_memory(schema: &Schema, bytes: &[u8], limits: &Limits) -> Result<()> {
+    let limit = limits.max_payload;
+    let mut reader = Reader {
+        bytes,
+        pos: 0,
+        budget: limit,
+    };
+    reader
+        .skip(schema, &schema.root, 0)
+        .map_err(|f| f.into_decode(limit))?;
+    if reader.pos != bytes.len() {
+        return Err(Error::Decode("bytes left after the data".into()));
+    }
+    Ok(())
+}
+
 /// Lists, maps and named types nested deeper than this are rejected, when reading and when
 /// writing: crafted data could overflow the stack.
 const MAX_DEPTH: usize = 128;
@@ -576,5 +593,104 @@ impl Reader<'_> {
             values.insert(field.name.clone(), value);
         }
         Ok(values)
+    }
+
+    fn skip(&mut self, schema: &Schema, ty: &Type, depth: usize) -> Step {
+        let depth = nest(ty, depth)?;
+        if !matches!(ty, Type::Option(_)) {
+            self.spend(size_of::<Value>())?;
+        }
+        match ty {
+            Type::Bool => match self.byte()? {
+                0 | 1 => {}
+                _ => return Err(Fail::new("bool other than 0 or 1")),
+            },
+            Type::U8 | Type::I8 => {
+                self.byte()?;
+            }
+            Type::U16 => {
+                self.varint(u16::MAX as u64)?;
+            }
+            Type::U32 => {
+                self.varint(u32::MAX as u64)?;
+            }
+            Type::U64 => {
+                self.varint(u64::MAX)?;
+            }
+            Type::I16 => {
+                self.signed(i16::MIN as i64, i16::MAX as i64)?;
+            }
+            Type::I32 => {
+                self.signed(i32::MIN as i64, i32::MAX as i64)?;
+            }
+            Type::I64 => {
+                self.signed(i64::MIN, i64::MAX)?;
+            }
+            Type::F32 => {
+                self.take(4)?;
+            }
+            Type::F64 => {
+                self.take(8)?;
+            }
+            Type::String | Type::StringName => {
+                let len = self.len()?;
+                self.spend(len)?;
+                let bytes = self.take(len)?;
+                std::str::from_utf8(bytes).map_err(|_| Fail::new("invalid UTF-8"))?;
+            }
+            Type::Vector2
+            | Type::Vector3
+            | Type::Vector4
+            | Type::Color
+            | Type::Rect2
+            | Type::Quaternion => {
+                let n = components(ty).expect("a Godot value type");
+                for _ in 0..n {
+                    self.spend(size_of::<Value>())?;
+                    self.take(4)?;
+                }
+            }
+            Type::Option(inner) => match self.byte()? {
+                0 => self.spend(size_of::<Value>())?,
+                1 => self.skip(schema, inner, depth)?,
+                _ => return Err(Fail::new("option tag other than 0 or 1")),
+            },
+            Type::List(inner) => {
+                let len = self.varint(u64::MAX)?;
+                for i in 0..len {
+                    self.skip(schema, inner, depth)
+                        .map_err(|f| f.at(i.to_string()))?;
+                }
+            }
+            Type::Map(key_ty, value_ty) => {
+                let len = self.len()?;
+                for i in 0..len {
+                    self.skip(schema, key_ty, depth)
+                        .map_err(|f| f.at(format!("key {i}")))?;
+                    self.skip(schema, value_ty, depth)
+                        .map_err(|f| f.at(i.to_string()))?;
+                }
+            }
+            Type::Ref(name) => match named(schema, name)? {
+                TypeDef::Struct(fields) => self.skip_fields(schema, fields, depth)?,
+                TypeDef::Enum(variants) => {
+                    let index = self.varint(u32::MAX as u64)?;
+                    let Some(variant) = variants.get(index as usize) else {
+                        return Err(Fail::new(format!("{name} has no variant {index}")));
+                    };
+                    self.skip_fields(schema, &variant.fields, depth)
+                        .map_err(|f| f.at(variant.name.clone()))?;
+                }
+            },
+        }
+        Ok(())
+    }
+
+    fn skip_fields(&mut self, schema: &Schema, fields: &[Field], depth: usize) -> Step {
+        for field in fields {
+            self.skip(schema, &field.ty, depth)
+                .map_err(|f| f.at(field.name.clone()))?;
+        }
+        Ok(())
     }
 }
