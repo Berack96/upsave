@@ -458,11 +458,17 @@ pub(crate) fn decode_payload_encrypted(
 }
 
 fn decode_json_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, Meta, Vec<u8>)> {
-    let (header, text) = open_text(bytes, limits)?;
+    let (header, text, compact) = open_text(bytes, limits)?;
     if header.format != Format::Json {
         return Err(Error::UnsupportedContainer);
     }
-    let (meta, data) = document::<Box<serde_json::value::RawValue>>(header.format, &text)?;
+    let read = |text: &[u8]| document::<Box<serde_json::value::RawValue>>(header.format, text);
+    // Indentation is most of a nested document, and each level is scanned again. Errors keep the
+    // lines of the file.
+    let (meta, data) = match compact.map(|compact| read(&compact)) {
+        Some(Ok(document)) => document,
+        _ => read(&text)?,
+    };
     Ok((header, meta, data.get().as_bytes().to_vec()))
 }
 
@@ -676,7 +682,7 @@ pub(crate) fn encode_text<T: Serialize>(
             false => serialize(format, &Document { upsave, meta, data }),
         }
     };
-    let text = write(String::new())?;
+    let mut text = write(String::new())?;
     // Any other value comes before the tables, and the file would not be recognized; `None` is
     // left out, and the file would not pass the checks.
     #[cfg(feature = "toml")]
@@ -687,17 +693,24 @@ pub(crate) fn encode_text<T: Serialize>(
             "the root of a TOML save must be a table".into(),
         ));
     }
-    if json {
+    if json && max_depth != usize::MAX {
         check_nesting(&text, max_depth)?;
     }
-    let (_, canonical) = canonical(format, &text).map_err(|e| Error::Encode(e.to_string()))?;
-    let text = write(format!("{:016x}", xxh3_64(&canonical)))?;
+    let canonical = match json {
+        true => without_digest(&text, ""),
+        false => canonical(format, &text).map(|(_, canonical)| canonical),
+    }
+    .map_err(|e| Error::Encode(e.to_string()))?;
+    // The first empty string of every format: only the schema hash comes before.
+    let at = text.windows(2).position(|w| w == b"\"\"").unwrap() + 1;
+    let digest = format!("{:016x}", xxh3_64(&canonical));
+    text.splice(at..at, digest.into_bytes());
     compress(header.compression, &text, limits.max_payload)
 }
 
 /// Decompresses a text file if needed, verifies its digest and decodes it.
 fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loaded<T>> {
-    let (header, text) = open_text(bytes, limits)?;
+    let (header, text, _) = open_text(bytes, limits)?;
     let (meta, value) = document(header.format, &text)?;
     Ok(Loaded {
         header,
@@ -717,8 +730,9 @@ fn text_compression(bytes: &[u8]) -> Result<Compression> {
     }
 }
 
-/// Decompresses a text file if needed and verifies its digest.
-fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
+/// Decompresses a text file if needed and verifies its digest. Returns its text and, for JSON after
+/// version 1, the same text without spacing.
+fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>, Option<Vec<u8>>)> {
     let compression = text_compression(bytes)?;
     let text = decompress(compression, bytes, limits.max_payload).map_err(|e| match e {
         Error::Decode(_) => Error::DigestMismatch,
@@ -751,7 +765,9 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
         schema_version: upsave.schema_version,
         schema_hash,
     };
-    Ok((header, text))
+    // The canonical text of version 1 has other floats.
+    let compact = (format == Format::Json && upsave.container_version > 1).then_some(canonical);
+    Ok((header, text, compact))
 }
 
 /// The `upsave` object of a text document and the canonical text of the document without the
