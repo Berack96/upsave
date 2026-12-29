@@ -90,8 +90,9 @@ fn rotate_with(
     write: impl FnOnce(&mut File) -> io::Result<()>,
     mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<()> {
-    // Stage and sync the new save first so a failed write leaves main and backups untouched.
+    // Stage and sync both the new save and the backup copy before committing main.
     let tmp = stage_temp(path, write)?;
+    let mut bak1_tmp = None;
     let commit = (|| -> Result<()> {
         let current = match fs::read(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -100,22 +101,9 @@ fn rotate_with(
         if let Some(current) = current.filter(|_| backups > 0) {
             match check(&current) {
                 Ok(true) => {
-                    let bak1 = backup_path(path, 1);
-                    let bak1_tmp = stage_temp(&bak1, |file| file.write_all(&current))?;
-                    let rotated = (|| -> io::Result<()> {
-                        for n in (1..backups).rev() {
-                            match rename(&backup_path(path, n), &backup_path(path, n + 1)) {
-                                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                                result => result?,
-                            }
-                        }
-                        rename(&bak1_tmp, &bak1)?;
-                        sync_parent(&bak1)
-                    })();
-                    if rotated.is_err() {
-                        let _ = fs::remove_file(&bak1_tmp);
-                    }
-                    rotated?;
+                    bak1_tmp = Some(stage_temp(&backup_path(path, 1), |file| {
+                        file.write_all(&current)
+                    })?);
                 }
                 Ok(false) => keep_apart(path, &format!("key{}", current[7]), &current)?,
                 Err(Error::PayloadTooLarge { .. }) => keep_apart(path, "large", &current)?,
@@ -129,8 +117,32 @@ fn rotate_with(
     })();
     if commit.is_err() {
         let _ = fs::remove_file(&tmp);
+        if let Some(bak_tmp) = &bak1_tmp {
+            let _ = fs::remove_file(bak_tmp);
+        }
+        return commit;
     }
-    commit
+    if let Some(bak_tmp) = bak1_tmp {
+        let bak1 = backup_path(path, 1);
+        let rotated = (|| -> io::Result<()> {
+            for n in (1..backups).rev() {
+                match rename(&backup_path(path, n), &backup_path(path, n + 1)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    result => result?,
+                }
+            }
+            rename(&bak_tmp, &bak1)?;
+            sync_parent(&bak1)
+        })();
+        if let Err(err) = rotated {
+            let _ = fs::remove_file(&bak_tmp);
+            return Err(Error::Io(io::Error::new(
+                err.kind(),
+                format!("save was written, but backups were not rotated: {err}"),
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Copies the file to `<name>.<why>.bak`, or to `<name>.<why>.bak2` if that one is taken: the first
@@ -346,13 +358,22 @@ mod tests {
     #[test]
     fn interruption_at_each_rename_keeps_main_and_older_states_recoverable() {
         // Seed 4 saves with 3 backups: main=4, bak1=3, bak2=2, bak3=1.
-        // Next save performs 4 renames: bak2->bak3, bak1->bak2, bak1.tmp->bak1, main.tmp->main.
+        // Next save performs 4 renames: main.tmp->main, bak2->bak3, bak1->bak2, bak1.tmp->bak1.
         for fail_at in 0..4 {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("slot1.sav");
             for n in 1..=4 {
                 write_with_backups(&path, &encoded_save(n), 3).unwrap();
             }
+            let before: Vec<_> = [
+                path.clone(),
+                backup_path(&path, 1),
+                backup_path(&path, 2),
+                backup_path(&path, 3),
+            ]
+            .into_iter()
+            .map(|p| (p.clone(), fs::read(&p).unwrap()))
+            .collect();
             let next = encoded_save(5);
             let mut step = 0;
             let err = rotate_with(
@@ -368,33 +389,40 @@ mod tests {
                     fs::rename(from, to)
                 },
             );
-            assert!(matches!(err, Err(Error::Io(_))), "step {fail_at}");
+            let Err(Error::Io(io_err)) = err else {
+                panic!("step {fail_at}: expected io error");
+            };
             assert!(!temp_path(&path).exists());
             assert!(!temp_path(&backup_path(&path, 1)).exists());
 
-            // Main file still loads cleanly through load_or_recover.
-            let (loaded, source) = load_or_recover::<u32>(&path, 3).unwrap();
-            assert_eq!((loaded.value, source), (4, Source::Main), "step {fail_at}");
-
-            // Every older state still present on disk is recoverable when newer copies are removed.
-            let mut expected_on_disk = vec![3u32, 2];
             if fail_at == 0 {
-                expected_on_disk.push(1);
-            }
-            fs::remove_file(&path).unwrap();
-            let mut recovered = Vec::new();
-            while let Ok((loaded, source)) = load_or_recover::<u32>(&path, 3) {
-                recovered.push(loaded.value);
-                let Source::Backup(n) = source else {
-                    break;
-                };
-                fs::remove_file(backup_path(&path, n)).unwrap();
-            }
-            for state in expected_on_disk {
+                // Failed before commit: main and all backups are byte-identical (4 versions kept).
+                for (p, bytes) in &before {
+                    assert_eq!(&fs::read(p).unwrap(), bytes, "step 0 changed {p:?}");
+                }
+            } else {
+                // Failed during post-commit rotation: error states save was written, main is new.
                 assert!(
-                    recovered.contains(&state),
-                    "step {fail_at} lost older state {state}: recovered {recovered:?}"
+                    io_err.to_string().contains("save was written"),
+                    "step {fail_at}: unexpected error {io_err}"
                 );
+                let (loaded, source) = load_or_recover::<u32>(&path, 3).unwrap();
+                assert_eq!((loaded.value, source), (5, Source::Main), "step {fail_at}");
+                fs::remove_file(&path).unwrap();
+                let mut recovered = Vec::new();
+                while let Ok((loaded, source)) = load_or_recover::<u32>(&path, 3) {
+                    recovered.push(loaded.value);
+                    let Source::Backup(n) = source else {
+                        break;
+                    };
+                    fs::remove_file(backup_path(&path, n)).unwrap();
+                }
+                for state in [3u32, 2] {
+                    assert!(
+                        recovered.contains(&state),
+                        "step {fail_at} lost older state {state}: recovered {recovered:?}"
+                    );
+                }
             }
         }
     }
