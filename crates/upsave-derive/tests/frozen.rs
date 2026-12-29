@@ -2,8 +2,9 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use upsave::{
-    Compression, Format, Frozen, Header, LoadOptions, Meta, Migration, Migrations, Saveable, Value,
-    decode, decode_dynamic, decode_value, encode, encode_dynamic_with, encode_value,
+    Compression, Format, Frozen, Header, Limits, LoadOptions, Meta, Migration, Migrations,
+    Saveable, Value, decode, decode_dynamic, decode_value, encode, encode_dynamic_with,
+    encode_value,
 };
 use upsave_derive::{Frozen, Saveable};
 
@@ -142,7 +143,8 @@ fn a_dynamic_json_file_is_the_one_of_the_typed_codec() {
         schema_hash: schema.hash(),
     };
     let value = bag.clone().into_value();
-    let bytes = encode_dynamic_with(&value, &Meta::default(), format, compression, &chain).unwrap();
+    let (meta, limits) = (Meta::default(), Limits::default());
+    let bytes = encode_dynamic_with(&value, &meta, format, compression, &chain, &limits).unwrap();
     assert_eq!(bytes, encode(&bag, &Meta::default(), &header).unwrap());
     assert_eq!(decode::<Bag>(&bytes).unwrap().value, bag);
     let loaded = decode_dynamic(&bytes, &chain, &LoadOptions::default()).unwrap();

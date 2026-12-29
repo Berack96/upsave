@@ -153,7 +153,7 @@ fn file_of_an_old_key_loads_and_is_saved_with_the_new_one() {
 #[test]
 fn replace_meta_encrypted_rejects_a_file_not_encrypted() {
     let bytes = encode(&state(), &meta(), &Header::default()).unwrap();
-    let result = replace_meta_encrypted(&bytes, &meta(), &keys());
+    let result = replace_meta_encrypted(&bytes, &meta(), &keys(), &Limits::default());
     assert!(matches!(result, Err(Error::DecryptFailed)), "{result:?}");
 }
 
@@ -212,7 +212,7 @@ fn save_meta_on_an_encrypted_file_keeps_it_loadable() {
         ..meta()
     };
 
-    save_meta_encrypted(&path, &new_meta, &keys()).unwrap();
+    save_meta_encrypted(&path, &new_meta, &keys(), &Limits::default()).unwrap();
     let saved = fs::read(&path).unwrap();
     assert_ne!(saved[30..54], bytes[30..54], "new nonce");
     let loaded = load(&saved, &keys()).unwrap();

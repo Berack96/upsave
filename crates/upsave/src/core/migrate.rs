@@ -4,7 +4,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::container::{decode_payload, encode_payload, is_save};
+use super::container::{decode_payload, encode_payload, is_save, serialize};
 #[cfg(feature = "encrypt")]
 use super::container::{decode_payload_encrypted, encode_payload_encrypted};
 use super::json::{Typed, decode_json};
@@ -12,7 +12,7 @@ use super::json::{Typed, decode_json};
 use crate::KeyRing;
 use crate::{
     Compression, Error, Format, Header, Limits, Loaded, Meta, Result, Schema, Value,
-    decode_value_with, encode, encode_value, write_atomic,
+    decode_value_with, encode_value, encode_with, write_atomic,
 };
 
 /// Converts the value of version `N - 1` into the value of version `N`.
@@ -117,28 +117,39 @@ pub struct LoadOptions {
     pub limits: Limits,
 }
 
-/// Encodes `value` with the schema of the latest version.
+/// Encodes `value` with the schema of the latest version. Data over the default limits gives
+/// `PayloadTooLarge`: it would not load.
 pub fn encode_dynamic(
     value: &Value,
     meta: &Meta,
     compression: Compression,
     migrations: &Migrations,
 ) -> Result<Vec<u8>> {
-    encode_dynamic_with(value, meta, Format::Binary, compression, migrations)
+    let limits = Limits::default();
+    encode_dynamic_with(
+        value,
+        meta,
+        Format::Binary,
+        compression,
+        migrations,
+        &limits,
+    )
 }
 
-/// `encode_dynamic` in `format`: only `Binary` and `Json` are supported.
+/// `encode_dynamic` in `format`, only `Binary` or `Json`, with the limits `decode_dynamic` will
+/// read the file with.
 pub fn encode_dynamic_with(
     value: &Value,
     meta: &Meta,
     format: Format,
     compression: Compression,
     migrations: &Migrations,
+    limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let (header, payload, typed) = latest(value, format, compression, migrations)?;
+    let (header, payload, typed) = latest(value, format, compression, migrations, limits)?;
     match format {
-        Format::Json => encode(&typed, meta, &header),
-        _ => encode_payload(&payload, meta, &header),
+        Format::Json => encode_with(&typed, meta, &header, limits),
+        _ => encode_payload(&payload, meta, &header, limits),
     }
 }
 
@@ -151,21 +162,23 @@ pub fn encode_dynamic_encrypted(
     compression: Compression,
     migrations: &Migrations,
     keys: &KeyRing,
+    limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let (header, payload, typed) = latest(value, format, compression, migrations)?;
+    let (header, payload, typed) = latest(value, format, compression, migrations, limits)?;
     match format {
-        Format::Json => crate::encode_encrypted(&typed, meta, &header, keys),
-        _ => encode_payload_encrypted(&payload, meta, &header, keys),
+        Format::Json => crate::encode_encrypted_with(&typed, meta, &header, keys, limits),
+        _ => encode_payload_encrypted(&payload, meta, &header, keys, limits),
     }
 }
 
-/// `value` checked against the schema of the latest version: the header of its file, its binary
-/// payload, and `value` as `serde` can write it in the other formats.
+/// `value` checked against the schema of the latest version and the memory limit of loading it: the
+/// header of its file, its binary payload, and `value` as `serde` can write it in the other formats.
 fn latest<'a>(
     value: &'a Value,
     format: Format,
     compression: Compression,
     migrations: &'a Migrations,
+    limits: &Limits,
 ) -> Result<(Header, Vec<u8>, Typed<'a>)> {
     if !matches!(format, Format::Binary | Format::Json) {
         return Err(Error::UnsupportedContainer);
@@ -185,6 +198,10 @@ fn latest<'a>(
         schema,
         ty: &schema.root,
         value,
+    };
+    match format {
+        Format::Json => decode_json(schema, &serialize(format, &typed)?, limits)?,
+        _ => decode_value_with(schema, &payload, limits)?,
     };
     Ok((header, payload, typed))
 }
@@ -238,14 +255,24 @@ pub fn load_dynamic(
         migrations.latest(),
         options.rewrite,
         |bytes| decode_dynamic(bytes, migrations, options),
-        |l| {
-            let Header {
-                format,
-                compression,
-                ..
-            } = l.header;
-            encode_dynamic_with(&l.value, &l.meta, format, compression, migrations)
-        },
+        |l| rewritten(l, migrations, options),
+    )
+}
+
+/// The file of `loaded` at the latest version, with the format and compression it had.
+fn rewritten(
+    loaded: &Loaded<Value>,
+    migrations: &Migrations,
+    options: &LoadOptions,
+) -> Result<Vec<u8>> {
+    let (header, limits) = (&loaded.header, &options.limits);
+    encode_dynamic_with(
+        &loaded.value,
+        &loaded.meta,
+        header.format,
+        header.compression,
+        migrations,
+        limits,
     )
 }
 
@@ -263,14 +290,27 @@ pub fn load_dynamic_encrypted(
         migrations.latest(),
         options.rewrite,
         |bytes| decode_dynamic_encrypted(bytes, migrations, options, keys),
-        |l| {
-            let Header {
-                format,
-                compression,
-                ..
-            } = l.header;
-            encode_dynamic_encrypted(&l.value, &l.meta, format, compression, migrations, keys)
-        },
+        |l| rewritten_encrypted(l, migrations, options, keys),
+    )
+}
+
+/// `rewritten`, encrypted by the current key of `keys`.
+#[cfg(feature = "encrypt")]
+fn rewritten_encrypted(
+    loaded: &Loaded<Value>,
+    migrations: &Migrations,
+    options: &LoadOptions,
+    keys: &KeyRing,
+) -> Result<Vec<u8>> {
+    let (header, limits) = (&loaded.header, &options.limits);
+    encode_dynamic_encrypted(
+        &loaded.value,
+        &loaded.meta,
+        header.format,
+        header.compression,
+        migrations,
+        keys,
+        limits,
     )
 }
 
@@ -285,9 +325,11 @@ fn load_with(
     let loaded = decode(&bytes)?;
     let version = loaded.header.schema_version;
     if version < latest {
+        // Before any write: it can fail, and then the files stay as they were.
+        let rewritten = rewrite.then(|| encode(&loaded)).transpose()?;
         write_atomic(version_backup_path(path, version), &bytes)?;
-        if rewrite {
-            write_atomic(path, &encode(&loaded)?)?;
+        if let Some(rewritten) = rewritten {
+            write_atomic(path, &rewritten)?;
         }
     }
     Ok(loaded)
@@ -312,7 +354,7 @@ pub struct FolderReport {
 
 /// Brings every save in `dir` to the latest version with `load_dynamic`, rewriting it after the
 /// backup of its version; backups (`.bak…`) and files that are not binary or JSON saves are
-/// skipped. A dry run only decodes and migrates in memory.
+/// skipped. A dry run decodes, migrates and encodes in memory only.
 pub fn migrate_folder(
     dir: impl AsRef<Path>,
     migrations: &Migrations,
@@ -327,7 +369,13 @@ pub fn migrate_folder(
         dir.as_ref(),
         migrations.latest(),
         |path, bytes| match dry_run {
-            true => decode_dynamic(bytes, migrations, options),
+            true => {
+                let loaded = decode_dynamic(bytes, migrations, options)?;
+                if loaded.header.schema_version < migrations.latest() {
+                    rewritten(&loaded, migrations, options)?;
+                }
+                Ok(loaded)
+            }
             false => load_dynamic(path, migrations, &rewrite),
         },
     )
@@ -351,7 +399,13 @@ pub fn migrate_folder_encrypted(
         dir.as_ref(),
         migrations.latest(),
         |path, bytes| match dry_run {
-            true => decode_dynamic_encrypted(bytes, migrations, options, keys),
+            true => {
+                let loaded = decode_dynamic_encrypted(bytes, migrations, options, keys)?;
+                if loaded.header.schema_version < migrations.latest() {
+                    rewritten_encrypted(&loaded, migrations, options, keys)?;
+                }
+                Ok(loaded)
+            }
             false => load_dynamic_encrypted(path, migrations, &rewrite, keys),
         },
     )

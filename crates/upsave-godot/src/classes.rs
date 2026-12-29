@@ -104,7 +104,8 @@ pub struct Upsave {
     /// Previous versions of a file kept as `<path>.bak1` … `<path>.bakN`.
     #[var]
     backups: i64,
-    /// Largest uncompressed payload, in bytes: the memory the loaded data may take.
+    /// Largest uncompressed payload, in bytes: the memory the loaded data may take. Data over it is
+    /// neither loaded nor saved.
     #[var]
     max_payload: i64,
     /// Encryption keys: id (`0`-`255`) to 32 bytes. If empty, files are saved in clear; otherwise
@@ -207,11 +208,18 @@ impl Upsave {
                 other => return Err(Error::Encode(format!("unknown compression {other}"))),
             };
             let meta = meta_from(&meta);
+            let limits = self.limits().map_err(Error::Encode)?;
             let bytes = match self.key_ring().map_err(Error::Encode)? {
-                Some(keys) => {
-                    encode_dynamic_encrypted(&value, &meta, format, compression, &chain, &keys)?
-                }
-                None => encode_dynamic_with(&value, &meta, format, compression, &chain)?,
+                Some(keys) => encode_dynamic_encrypted(
+                    &value,
+                    &meta,
+                    format,
+                    compression,
+                    &chain,
+                    &keys,
+                    &limits,
+                )?,
+                None => encode_dynamic_with(&value, &meta, format, compression, &chain, &limits)?,
             };
             let backups = u32::try_from(self.backups).map_err(|_| {
                 Error::Encode(format!("backups must be 0 or more, not {}", self.backups))
@@ -347,12 +355,13 @@ impl Upsave {
         let saved = (|| {
             let (path, meta) = (globalize(&path), meta_from(&meta));
             let keys = self.key_ring().map_err(Error::Encode)?;
+            let limits = self.limits().map_err(Error::Encode)?;
             let bytes = std::fs::read(&path)?;
             let bytes = match keys {
                 Some(keys) if upsave::key_id(&bytes).is_some() => {
-                    upsave::replace_meta_encrypted(&bytes, &meta, &keys)?
+                    upsave::replace_meta_encrypted(&bytes, &meta, &keys, &limits)?
                 }
-                _ => upsave::replace_meta(&bytes, &meta)?,
+                _ => upsave::replace_meta_with(&bytes, &meta, &limits)?,
             };
             upsave::write_atomic(path, &bytes)
         })();
@@ -492,15 +501,14 @@ impl Upsave {
         Ok(LoadOptions {
             allow_destructive: flag("allow_destructive"),
             rewrite: flag("rewrite"),
-            limits: Limits {
-                max_payload: usize::try_from(self.max_payload).map_err(|_| {
-                    Error::Decode(format!(
-                        "max_payload must be 0 or more, not {}",
-                        self.max_payload
-                    ))
-                })?,
-            },
+            limits: self.limits().map_err(Error::Decode)?,
         })
+    }
+
+    fn limits(&self) -> Result<Limits, String> {
+        let max_payload = usize::try_from(self.max_payload)
+            .map_err(|_| format!("max_payload must be 0 or more, not {}", self.max_payload))?;
+        Ok(Limits { max_payload })
     }
 
     /// The chain of `migrations`, with each GDScript `migrate` as a step.

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 use super::container::verify;
-use crate::{Error, Limits, Loaded, Meta, Result, decode_with, replace_meta};
+use crate::{Error, Limits, Loaded, Meta, Result, decode_with, replace_meta_with};
 
 /// Which file `load_or_recover` loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,8 +103,13 @@ fn recover<T>(
 
 /// Replaces the metadata of the file at `path`, leaving the payload bytes as they are.
 pub fn save_meta(path: impl AsRef<Path>, meta: &Meta) -> Result<()> {
+    save_meta_with(path, meta, &Limits::default())
+}
+
+/// `save_meta` with the given limits instead of the default ones.
+pub fn save_meta_with(path: impl AsRef<Path>, meta: &Meta, limits: &Limits) -> Result<()> {
     let path = path.as_ref();
-    let bytes = replace_meta(&fs::read(path)?, meta)?;
+    let bytes = replace_meta_with(&fs::read(path)?, meta, limits)?;
     write_atomic(path, &bytes)
 }
 
@@ -115,9 +120,10 @@ pub fn save_meta_encrypted(
     path: impl AsRef<Path>,
     meta: &Meta,
     keys: &crate::KeyRing,
+    limits: &Limits,
 ) -> Result<()> {
     let path = path.as_ref();
-    let bytes = crate::replace_meta_encrypted(&fs::read(path)?, meta, keys)?;
+    let bytes = crate::replace_meta_encrypted(&fs::read(path)?, meta, keys, limits)?;
     write_atomic(path, &bytes)
 }
 

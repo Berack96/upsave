@@ -42,6 +42,12 @@ new `container_version`.
 
 For the same input the bytes are the same.
 
+Writing applies `Limits::max_payload` as reading does, so what is saved loads with the same limits:
+data over it gives `PayloadTooLarge` and nothing is written. The limit counts the uncompressed
+payload, or the whole text of a text document, and with a schema (`encode_saveable`,
+`encode_dynamic`, `load_dynamic` with `rewrite`, `migrate_folder`) also the memory of the decoded
+values. The functions without a `limits` argument use the default one.
+
 ## Encryption
 
 With the `encrypt` cargo feature, `encode_encrypted` encrypts the compressed payload with
