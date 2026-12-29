@@ -467,18 +467,27 @@ fn decode_json_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, Meta, V
 }
 
 /// Whether `bytes` are a save `decode_payload` can read, maybe damaged: a container or a JSON
-/// document. A compressed file that does not decompress counts as one.
-pub(crate) fn is_save(bytes: &[u8]) -> bool {
+/// document. A compressed file that does not decompress within `limits` counts as one.
+pub(crate) fn is_save(bytes: &[u8], limits: &Limits) -> bool {
     if bytes.starts_with(&MAGIC) {
         return true;
     }
+    #[derive(Deserialize)]
+    struct Root {
+        upsave: Option<IgnoredAny>,
+    }
     let is_json = |text: &[u8]| {
-        text.trim_ascii_start().starts_with(b"{") && text.windows(8).any(|w| w == b"\"upsave\"")
+        text.trim_ascii_start().starts_with(b"{")
+            && match serde_json::from_slice::<Root>(text) {
+                Ok(root) => root.upsave.is_some(),
+                // Damaged: where the name is cannot be told.
+                Err(_) => text.windows(8).any(|w| w == b"\"upsave\""),
+            }
     };
     match text_compression(bytes) {
         Ok(Compression::None) => is_json(bytes),
         Ok(compression) => {
-            decompress(compression, bytes, DEFAULT_MAX_PAYLOAD).map_or(true, |text| is_json(&text))
+            decompress(compression, bytes, limits.max_payload).map_or(true, |text| is_json(&text))
         }
         Err(_) => true,
     }
@@ -672,6 +681,13 @@ pub(crate) fn encode_text<T: Serialize>(
         }
     };
     let text = write(String::new())?;
+    // Any other value comes before the tables, and the file would not be recognized.
+    #[cfg(feature = "toml")]
+    if format == Format::Toml && !text.starts_with(b"[") {
+        return Err(Error::Encode(
+            "the root of a TOML save must be a table".into(),
+        ));
+    }
     if json {
         check_nesting(&text, max_depth)?;
     }

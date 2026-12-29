@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use upsave::{
-    Compression, Error, Header, Limits, LoadOptions, Meta, Migration, Migrations, Schema, Value,
-    decode, decode_dynamic, encode, encode_dynamic, load_dynamic, migrate_folder,
-    version_backup_path,
+    Compression, Error, Format, Header, Limits, LoadOptions, Meta, Migration, Migrations, Schema,
+    Value, decode, decode_dynamic, encode, encode_dynamic, encode_dynamic_with, load_dynamic,
+    migrate_folder, version_backup_path,
 };
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -504,4 +505,85 @@ fn migrate_folder_reports_a_blocked_save() {
         (ref path, Error::DestructiveMigrationBlocked { .. }) if path.ends_with("a.sav")
     ));
     assert_eq!(fs::read(dir.path().join("a.sav")).unwrap(), v1_file());
+}
+
+/// The folder with one JSON save of version 1 in LZ4.
+fn json_save() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.sav");
+    let old = decode_dynamic(&v1_file(), &chain(&[1]), &allow()).unwrap();
+    let (limits, fast) = (Limits::default(), Compression::Fast);
+    let bytes = encode_dynamic_with(
+        &old.value,
+        &meta(),
+        Format::Json,
+        fast,
+        &chain(&[1]),
+        &limits,
+    );
+    fs::write(&path, bytes.unwrap()).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn migrate_folder_skips_the_json_that_is_not_a_save() {
+    let (dir, save) = json_save();
+    let other = r#"{"plugins":{"upsave":{"enabled":true}},"names":["upsave"]}"#;
+    fs::write(dir.path().join("plugins.json"), other).unwrap();
+    let damaged = dir.path().join("b.sav");
+    fs::write(&damaged, r#"{"upsave":{"container_version":2,"#).unwrap();
+    let report = migrate_folder(dir.path(), &chain(&[1, 2, 3]), &allow(), true).unwrap();
+    assert_eq!(report.migrated, [(save, 1)]);
+    let failed: Vec<_> = report.failed.iter().map(|(path, _)| path).collect();
+    assert_eq!(failed, [&damaged]);
+}
+
+/// Over the limit, what a compressed file holds is not known.
+#[test]
+fn migrate_folder_reads_a_compressed_file_up_to_the_given_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut lz4 = lz4_flex::frame::FrameEncoder::new(Vec::new());
+    lz4.write_all(&[b' '; 1000]).unwrap();
+    fs::write(dir.path().join("other.lz4"), lz4.finish().unwrap()).unwrap();
+    let mut options = allow();
+    let report = migrate_folder(dir.path(), &chain(&[1]), &options, true).unwrap();
+    assert!(report.failed.is_empty(), "{report:?}");
+    options.limits.max_payload = 100;
+    let report = migrate_folder(dir.path(), &chain(&[1]), &options, true).unwrap();
+    assert!(
+        matches!(
+            report.failed[..],
+            [(_, Error::PayloadTooLarge { limit: 100 })]
+        ),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_dry_run_reports_a_number_json_cannot_hold() {
+    let schema = Schema::from_json(r#"{"root":"f64","types":{}}"#).unwrap();
+    let migration = |version| Migration {
+        version,
+        name: "numbers".into(),
+        schema: schema.clone(),
+        destructive: false,
+        migrate: (version > 1)
+            .then(|| Box::new(|_| Ok(Value::Float(f64::INFINITY))) as upsave::MigrateFn),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let old = Migrations::new(vec![migration(1)]).unwrap();
+    let new = Migrations::new(vec![migration(1), migration(2)]).unwrap();
+    let (json, none) = (Format::Json, Compression::None);
+    let value = Value::Float(1.0);
+    let bytes = encode_dynamic_with(&value, &meta(), json, none, &old, &Limits::default()).unwrap();
+    let path = dir.path().join("a.sav");
+    fs::write(&path, &bytes).unwrap();
+    for dry_run in [true, false] {
+        let report = migrate_folder(dir.path(), &new, &LoadOptions::default(), dry_run).unwrap();
+        assert!(
+            matches!(report.failed[..], [(_, Error::Encode(_))]),
+            "dry run {dry_run}: {report:?}"
+        );
+    }
+    assert_eq!(fs::read(&path).unwrap(), bytes);
 }

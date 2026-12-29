@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use upsave::{Error, Schema, Value, decode_value, encode_value};
+use upsave::{
+    Compression, Error, Format, Limits, LoadOptions, Meta, Migration, Migrations, Schema, Value,
+    decode_dynamic, decode_value, encode_dynamic_with, encode_value, replace_meta, verify,
+};
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 struct All {
@@ -432,6 +435,51 @@ fn a_chain_of_100_nodes_round_trips() {
 fn data_too_deep_to_load_is_not_written() {
     let result = encode_value(&chain_schema(), &chain(1_000));
     assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
+}
+
+/// In JSON the nesting has the same limit as in binary, and the error says what is wrong.
+#[test]
+fn json_holds_the_nesting_binary_holds() {
+    // Unoptimized, reading 128 levels takes more than the stack of a test, in both formats.
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(nesting_in_both_formats)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+fn nesting_in_both_formats() {
+    let migrations = Migrations::new(vec![Migration {
+        version: 1,
+        name: "init".into(),
+        schema: chain_schema(),
+        destructive: false,
+        migrate: None,
+    }])
+    .unwrap();
+    for format in [Format::Binary, Format::Json] {
+        let encode = |len| {
+            let (limits, none) = (Limits::default(), Compression::None);
+            encode_dynamic_with(
+                &chain(len),
+                &Meta::default(),
+                format,
+                none,
+                &migrations,
+                &limits,
+            )
+        };
+        let bytes = encode(128).unwrap();
+        let loaded = decode_dynamic(&bytes, &migrations, &LoadOptions::default()).unwrap();
+        assert_eq!(loaded.value, chain(128), "{format:?}");
+        assert!(verify(&bytes).unwrap(), "{format:?}");
+        assert_eq!(replace_meta(&bytes, &Meta::default()).unwrap(), bytes);
+        match encode(129) {
+            Err(Error::Encode(e)) => assert!(e.contains("nested too deep"), "{format:?}: {e}"),
+            result => panic!("{format:?}: {result:?}"),
+        }
+    }
 }
 
 #[test]

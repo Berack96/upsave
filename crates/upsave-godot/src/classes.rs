@@ -483,7 +483,8 @@ impl Upsave {
         for (id, key) in self.keys.iter_shared() {
             let id = id
                 .try_to::<u8>()
-                .map_err(|_| format!("keys: the id {id} is not an integer from 0 to 255"))?;
+                // Without its value: if the dictionary is inverted, it is the key.
+                .map_err(|_| "keys: an id is not an integer from 0 to 255".to_string())?;
             let key = key
                 .try_to::<PackedByteArray>()
                 .ok()
