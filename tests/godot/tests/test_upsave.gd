@@ -571,3 +571,91 @@ func test_direct_binary_error_paths_match_value_path() -> void:
 	check_eq(r_bin.message, r_js.message, "map value error path")
 	check(r_bin.message.contains("scores.0:"), "map value path: %s" % r_bin.message)
 	done()
+
+
+func test_direct_binary_typed_enums_maps_and_unicode_match_value_path() -> void:
+	# Covers typed and untyped enum dicts, maps, non-ASCII UTF-8, and invalid UTF-8 replacement chars.
+	var json_tests: Object = load("res://tests/test_json.gd").new()
+	var t_v1: Upsave = json_tests.typed_kit()
+	t_v1.backups = 0
+	var t_schema: String = t_v1.migrations.migrations[0].schema
+	var id_script := GDScript.new()
+	id_script.source_code = "extends SaveMigration\nfunc migrate(old: Dictionary) -> Dictionary:\n\treturn old\n"
+	id_script.reload()
+	var m2: SaveMigration = id_script.new()
+	m2.version = 2
+	m2.name = "identity"
+	m2.schema = t_schema
+	var t_v2 := Upsave.new()
+	t_v2.backups = 0
+	t_v2.migrations = SaveMigrations.new()
+	t_v2.migrations.migrations = [t_v1.migrations.migrations[0], m2] as Array[SaveMigration]
+
+	var invalid_utf8 := PackedByteArray([0xFF, 0xFE, 0x80, 0xC0, 0xAF]).get_string_from_utf8()
+	var data: TypedData = json_tests.typed_data()
+	data.text = "ascii café 日本語 🎮 " + invalid_utf8 + "\uFFFD"
+	data.tag = StringName("tag_Ω_" + invalid_utf8)
+	data.names = {10: "Ω", -5: "日本語", 0: "bad:" + invalid_utf8} as Dictionary[int, String]
+	var untyped_enum: Dictionary = {"variant": "Two", "0": 7, "1": "untyped 🌍 " + invalid_utf8}
+	var typed_enum: Dictionary[String, String] = {"variant": "Empty"}
+	var typed_var_enum: Dictionary[String, Variant] = {"variant": "Two", "0": 9, "1": "typed 🚀"}
+	data.choices = [untyped_enum, typed_enum, typed_var_enum] as Array[Dictionary]
+
+	var meta := {"slot_name": "Edge", "saved_at": 1700000000}
+	var via_value := path("edge_value.sav")
+	var direct := path("edge_direct.sav")
+	check_eq(t_v1.save(via_value, data, meta).error, Upsave.OK, "save v1")
+	check_eq(t_v2.load(via_value, {"rewrite": true}).error, Upsave.OK, "rewrite v1->v2 via Value")
+	check_eq(t_v2.save(direct, data, meta).error, Upsave.OK, "direct save v2")
+	check_eq(
+		FileAccess.get_file_as_bytes(direct),
+		FileAccess.get_file_as_bytes(via_value),
+		"TypedData direct bytes match Value path for typed/untyped enums, maps, and Unicode",
+	)
+	var loaded := t_v2.load(direct, {})
+	check_eq(loaded.error, Upsave.OK, "load back")
+	if loaded.data != null:
+		check_eq(loaded.data.text, data.text, "text round-trip")
+		check_eq(loaded.data.tag, data.tag, "tag round-trip")
+		check_eq(loaded.data.names, data.names, "names map round-trip")
+		check_eq(loaded.data.choices.size(), 3, "choices round-trip")
+
+	# Also verify string-keyed map with unsorted non-ASCII & invalid UTF-8 keys on PlayerData.
+	var p := player()
+	p.stats = {"zeta": 1.0, "alpha": 2.0, "clé": 3.0, invalid_utf8: 4.0}
+	var p_v1 := kit(1)
+	p_v1.backups = 0
+	var p_v3 := kit(3)
+	p_v3.backups = 0
+	var p_via_value := path("player_unicode_value.sav")
+	var p_direct := path("player_unicode_direct.sav")
+	var p_old := OldPlayer.new()
+	p_old.name = "日本語 🎮 " + invalid_utf8
+	p_old.hp = 10
+	p_old.legacy_score = 1
+	check_eq(p_v1.save(p_via_value, p_old, meta).error, Upsave.OK, "save unicode v1")
+	var p_mig := p_v3.load(p_via_value, {"allow_destructive": true, "rewrite": true})
+	check_eq(p_mig.error, Upsave.OK, "rewrite unicode v1->v3")
+	check_eq(p_v3.save(p_direct, p_mig.data, meta).error, Upsave.OK, "direct unicode v3")
+	check_eq(
+		FileAccess.get_file_as_bytes(p_direct),
+		FileAccess.get_file_as_bytes(p_via_value),
+		"PlayerData unicode bytes match Value path",
+	)
+	check_eq(p_v3.save(p_direct, p, meta).error, Upsave.OK, "save unicode string map")
+	check_eq(p_v3.load(p_direct, {}).data.stats, p.stats, "unicode string map round-trip")
+
+	# Missing vs null "variant" on untyped and typed enum dicts still fail cleanly.
+	data.choices = [{}] as Array[Dictionary]
+	var r_missing := t_v2.save(path("missing_var.sav"), data, {})
+	check_eq(r_missing.error, Upsave.ERR_ENCODE, "untyped missing variant")
+	check(r_missing.message.contains("missing the key variant"), "missing message: %s" % r_missing.message)
+	data.choices = [{"variant": null}] as Array[Dictionary]
+	var r_null := t_v2.save(path("null_var.sav"), data, {})
+	check_eq(r_null.error, Upsave.ERR_ENCODE, "untyped null variant")
+	check(r_null.message.contains("has no variant"), "null variant message: %s" % r_null.message)
+	var empty_typed: Dictionary[String, String] = {}
+	data.choices = [empty_typed] as Array[Dictionary]
+	var r_tmissing := t_v2.save(path("typed_missing_var.sav"), data, {})
+	check_eq(r_tmissing.error, Upsave.ERR_ENCODE, "typed missing variant")
+	done()
