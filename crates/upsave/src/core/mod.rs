@@ -28,7 +28,7 @@ pub use file::{
     write_atomic, write_with_backups, write_with_backups_with,
 };
 #[cfg(feature = "encrypt")]
-pub use file::{load_or_recover_encrypted, save_meta_encrypted};
+pub use file::{load_or_recover_encrypted, save_meta_encrypted, write_with_backups_encrypted};
 pub use frozen::{Frozen, migrate_frozen, take_field};
 pub use migrate::{
     FolderReport, LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic,

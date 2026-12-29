@@ -13,7 +13,7 @@ use upsave::{
     Compression, Error, Format, KeyRing, Limits, LoadOptions, Meta, MigrateFn, Migration,
     Migrations, Schema, Value, backup_path, decode_dynamic, decode_dynamic_encrypted,
     encode_dynamic_encrypted, encode_dynamic_with, load_dynamic, load_dynamic_encrypted,
-    write_with_backups_with,
+    write_with_backups_encrypted, write_with_backups_with,
 };
 
 use crate::convert::{to_objects, to_value, to_variant};
@@ -101,7 +101,8 @@ pub struct Upsave {
     /// One of the `COMPRESSION_*` constants.
     #[var]
     compression: i64,
-    /// Previous versions of a file kept as `<path>.bak1` … `<path>.bakN`.
+    /// Previous versions of a file kept as `<path>.bak1` … `<path>.bakN`. An encrypted one that no
+    /// key of `keys` decrypts is kept apart, as `<path>.key<id>.bak`.
     #[var]
     backups: i64,
     /// Largest uncompressed payload, in bytes: the memory the loaded data may take. Data over it is
@@ -209,14 +210,15 @@ impl Upsave {
             };
             let meta = meta_from(&meta);
             let limits = self.limits().map_err(Error::Encode)?;
-            let bytes = match self.key_ring().map_err(Error::Encode)? {
+            let keys = self.key_ring().map_err(Error::Encode)?;
+            let bytes = match &keys {
                 Some(keys) => encode_dynamic_encrypted(
                     &value,
                     &meta,
                     format,
                     compression,
                     &chain,
-                    &keys,
+                    keys,
                     &limits,
                 )?,
                 None => encode_dynamic_with(&value, &meta, format, compression, &chain, &limits)?,
@@ -224,7 +226,11 @@ impl Upsave {
             let backups = u32::try_from(self.backups).map_err(|_| {
                 Error::Encode(format!("backups must be 0 or more, not {}", self.backups))
             })?;
-            write_with_backups_with(globalize(&path), &bytes, backups, &limits)?;
+            let path = globalize(&path);
+            match &keys {
+                Some(keys) => write_with_backups_encrypted(path, &bytes, backups, keys, &limits)?,
+                None => write_with_backups_with(path, &bytes, backups, &limits)?,
+            }
             Ok(latest)
         })();
         let mut result = UpsaveResult::new_gd();

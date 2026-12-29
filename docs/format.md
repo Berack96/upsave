@@ -201,8 +201,12 @@ file they write is encrypted by the current key. The backup stays as the origina
   onto the file. Two writes to the same file must not run at the same time: they share `<name>.tmp`.
 - With backups enabled, before each write the previous file is copied to `<name>.bak1`, and the
   older ones move to `<name>.bak2` … `<name>.bakN`; the oldest is dropped. A previous file that
-  fails the checks is not kept as a backup; of an encrypted file, without the key, only the header
-  is checked.
+  fails the checks is not kept as a backup.
+- An encrypted previous file is checked by decrypting it (`write_with_backups_encrypted`, `save` in
+  Godot). If no key of the ring decrypts it, it can be damaged or only need another key: it is
+  copied to `<name>.key<id>.bak`, with the `key_id` it has, replacing an earlier copy, and the
+  backups do not move. `write_with_backups` has no keys: it checks only the header of an encrypted
+  file, and rotates it if the new file is encrypted too.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
   in order and returns the first one that loads; `load_or_recover_encrypted` does the same with a
   key ring, for encrypted files. In Godot, a file encrypted with a key that is not in `keys` is not

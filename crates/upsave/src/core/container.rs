@@ -377,6 +377,29 @@ pub fn verify_with(bytes: &[u8], limits: &Limits) -> Result<bool> {
     }
 }
 
+/// Whether `bytes` are a container with an encrypted payload.
+pub(crate) fn is_encrypted(bytes: &[u8]) -> bool {
+    bytes.starts_with(&MAGIC)
+        && bytes
+            .get(5)
+            .is_some_and(|flags| flags & FLAG_ENCRYPTED != 0)
+}
+
+/// `verify_with` that decrypts the encrypted files with `keys`; `false` if none of them does.
+#[cfg(feature = "encrypt")]
+pub(crate) fn verify_encrypted(bytes: &[u8], keys: &KeyRing, limits: &Limits) -> Result<bool> {
+    if !is_encrypted(bytes) {
+        return verify_with(bytes, limits);
+    }
+    match open(bytes, keys) {
+        Err(Error::DecryptFailed) => Ok(false),
+        result => {
+            let (header, _, payload) = result?;
+            decompress(header.compression, &payload, limits.max_payload).map(|_| true)
+        }
+    }
+}
+
 /// Compresses an already serialized payload and wraps it in a container.
 pub(crate) fn encode_payload(
     payload: &[u8],

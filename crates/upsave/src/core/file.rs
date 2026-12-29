@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-use super::container::verify_with;
+#[cfg(feature = "encrypt")]
+use super::container::verify_encrypted;
+use super::container::{is_encrypted, verify_with};
 use crate::{Error, Limits, Loaded, Meta, Result, decode_with, replace_meta_with};
 
 /// Which file `load_or_recover` loaded.
@@ -29,7 +31,8 @@ pub fn backup_path(path: impl AsRef<Path>, n: u32) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Rotates up to `backups` backups of `path`, then writes `bytes` atomically.
+/// Rotates up to `backups` backups of `path`, then writes `bytes` atomically. Of an encrypted file
+/// only the header is checked: `write_with_backups_encrypted` does not rotate a damaged one.
 pub fn write_with_backups(path: impl AsRef<Path>, bytes: &[u8], backups: u32) -> Result<()> {
     write_with_backups_with(path, bytes, backups, &Limits::default())
 }
@@ -41,27 +44,59 @@ pub fn write_with_backups_with(
     backups: u32,
     limits: &Limits,
 ) -> Result<()> {
-    let path = path.as_ref();
+    rotate(path.as_ref(), bytes, backups, |current| {
+        // A caller that writes encrypted files without their keys gets them rotated unchecked.
+        Ok(verify_with(current, limits)? || is_encrypted(bytes))
+    })
+}
+
+/// `write_with_backups` for the files encrypted with one of `keys`, whose content is checked too.
+#[cfg(feature = "encrypt")]
+pub fn write_with_backups_encrypted(
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    backups: u32,
+    keys: &crate::KeyRing,
+    limits: &Limits,
+) -> Result<()> {
+    rotate(path.as_ref(), bytes, backups, |current| {
+        verify_encrypted(current, keys, limits)
+    })
+}
+
+/// Writes `bytes` to `path`, first rotating the backups if `check` says the current file is good.
+/// A file it cannot decrypt (`false`) may be good or damaged: it goes to `<name>.key<id>.bak`, so
+/// that neither it nor a good backup is lost.
+fn rotate(
+    path: &Path,
+    bytes: &[u8],
+    backups: u32,
+    check: impl Fn(&[u8]) -> Result<bool>,
+) -> Result<()> {
     let current = match fs::read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         result => Some(result?),
     };
-    // A corrupted file is not a backup: rotating it would push out the good ones. One over the
-    // limits is not known to be corrupted.
-    let is_backup = |c: &Vec<u8>| {
-        matches!(
-            verify_with(c, limits),
-            Ok(_) | Err(Error::PayloadTooLarge { .. })
-        )
-    };
-    if let Some(current) = current.filter(|c| backups > 0 && is_backup(c)) {
-        for n in (1..backups).rev() {
-            match fs::rename(backup_path(path, n), backup_path(path, n + 1)) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                result => result?,
+    if let Some(current) = current.filter(|_| backups > 0) {
+        match check(&current) {
+            // Over the limits, it is not known to be corrupted.
+            Ok(true) | Err(Error::PayloadTooLarge { .. }) => {
+                for n in (1..backups).rev() {
+                    match fs::rename(backup_path(path, n), backup_path(path, n + 1)) {
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        result => result?,
+                    }
+                }
+                write_atomic(backup_path(path, 1), &current)?;
             }
+            Ok(false) => {
+                let mut name = path.as_os_str().to_owned();
+                name.push(format!(".key{}.bak", current[7]));
+                write_atomic(PathBuf::from(name), &current)?;
+            }
+            // A corrupted file is not a backup: rotating it would push out the good ones.
+            Err(_) => {}
         }
-        write_atomic(backup_path(path, 1), &current)?;
     }
     write_atomic(path, bytes)
 }

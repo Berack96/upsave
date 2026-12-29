@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use upsave::{
     Compression, Error, Format, Header, KeyRing, Limits, Meta, Source, backup_path, decode,
     decode_encrypted, encode, encode_encrypted, load_or_recover_encrypted, read_meta, replace_meta,
-    replace_meta_encrypted, save_meta_encrypted, write_with_backups,
+    replace_meta_encrypted, save_meta_encrypted, write_with_backups, write_with_backups_encrypted,
 };
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -245,4 +245,56 @@ fn corrupted_encrypted_file_is_recovered_from_its_backup() {
         load_or_recover_encrypted::<State>(&path, 1, &keys(), &Limits::default()).unwrap();
     assert_eq!(source, Source::Backup(1));
     assert_eq!(loaded.value, state());
+}
+
+#[test]
+fn a_damaged_encrypted_file_does_not_replace_a_good_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot1.sav");
+    let limits = Limits::default();
+    let save = |bytes: &[u8]| write_with_backups_encrypted(&path, bytes, 1, &keys(), &limits);
+    let good = file();
+    save(&good).unwrap();
+    save(&file()).unwrap();
+    let mut damaged = fs::read(&path).unwrap();
+    damaged.pop();
+    fs::write(&path, &damaged).unwrap();
+
+    let new = file();
+    save(&new).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), new);
+    assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), good);
+    assert_eq!(
+        fs::read(dir.path().join("slot1.sav.key1.bak")).unwrap(),
+        damaged
+    );
+    save(&file()).unwrap();
+    assert_eq!(
+        fs::read(backup_path(&path, 1)).unwrap(),
+        new,
+        "rotates again"
+    );
+}
+
+#[test]
+fn a_file_of_a_missing_key_is_kept_apart_from_the_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot1.sav");
+    let limits = Limits::default();
+    let other = KeyRing::new(2, [2; 32]);
+    let (good, unknown) = (file(), file());
+    for write_with_other_key in [true, false] {
+        fs::write(&path, &unknown).unwrap();
+        fs::write(backup_path(&path, 1), &good).unwrap();
+        let clear = encode(&state(), &meta(), &header(Format::Json, Compression::Fast)).unwrap();
+        match write_with_other_key {
+            true => write_with_backups_encrypted(&path, &clear, 1, &other, &limits).unwrap(),
+            false => write_with_backups(&path, &clear, 1).unwrap(),
+        }
+        assert_eq!(fs::read(&path).unwrap(), clear);
+        assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), good);
+        let apart = dir.path().join("slot1.sav.key1.bak");
+        assert_eq!(fs::read(&apart).unwrap(), unknown);
+        fs::remove_file(apart).unwrap();
+    }
 }
