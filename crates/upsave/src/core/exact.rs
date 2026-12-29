@@ -128,17 +128,25 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Exact<D> {
         let text = <&RawValue>::deserialize(self.inner)?.get();
         let number = text.starts_with(|c: char| c == '-' || c.is_ascii_digit());
         let integer = text != "-0" && !text.contains(['.', 'e', 'E']);
-        if number && !*ARBITRARY_PRECISION {
+        if number {
             if integer && let Ok(n) = text.parse() {
                 return visitor.visit_u64(n);
             }
             if integer && let Ok(n) = text.parse() {
                 return visitor.visit_i64(n);
             }
-            return match text.parse::<f64>() {
-                Ok(f) if f.is_finite() => visitor.visit_f64(f),
-                _ => Err(D::Error::custom("number out of range")),
+            let float = text.parse().ok().filter(|f: &f64| f.is_finite());
+            // With `arbitrary_precision` a `Number` keeps the digits an `f64` cannot hold.
+            let keep = |f: &f64| {
+                !*ARBITRARY_PRECISION || serde_json::to_string(f).is_ok_and(|same| same == text)
             };
+            match float.filter(keep) {
+                Some(f) => return visitor.visit_f64(f),
+                None if !*ARBITRARY_PRECISION => {
+                    return Err(D::Error::custom("number out of range"));
+                }
+                None => {}
+            }
         }
         let mut reader = serde_json::Deserializer::from_str(text);
         let result = match number {

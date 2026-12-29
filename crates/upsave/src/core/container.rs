@@ -602,7 +602,7 @@ struct JsonMetaFields {
     saved_at: u64,
     play_time_secs: u64,
     fields: BTreeMap<String, String>,
-    #[serde(with = "base64")]
+    #[serde(default, with = "base64")]
     screenshot: Option<Vec<u8>>,
 }
 

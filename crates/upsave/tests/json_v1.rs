@@ -97,6 +97,16 @@ fn golden_json_files_of_version_1_load_with_exact_numbers() {
     }
 }
 
+/// Version 1 took a missing screenshot as none.
+#[test]
+fn a_file_of_version_1_can_lack_the_screenshot() {
+    let text = r#"{"data":1,"meta":{"fields":{},"play_time_secs":0,"saved_at":0,"slot_name":""},"upsave":{"container_version":1,DIGEST"format":1,"schema_hash":"00000000000000000000000000000000","schema_version":0}}"#;
+    let digest = xxhash_rust::xxh3::xxh3_64(text.replace("DIGEST", "").as_bytes());
+    let text = text.replace("DIGEST", &format!(r#""digest":"{digest:016x}","#));
+    let loaded = decode::<u8>(text.as_bytes()).unwrap();
+    assert_eq!((loaded.value, loaded.meta), (1, Meta::default()));
+}
+
 #[test]
 fn a_damaged_file_of_version_1_is_detected() {
     let text = fs::read_to_string(golden(FILES[0].0)).unwrap();

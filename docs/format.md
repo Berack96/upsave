@@ -126,7 +126,8 @@ formats binary and JSON, in the container or as a text document; the others give
 `data` is what `serde` writes for the Rust types of the schema: Godot value types are lists of their
 components, map keys are strings, an enum is the name of its variant or `{"Variant": content}`.
 JSON has no infinite or NaN numbers: `encode_dynamic_with` gives `Encode` for them. Finite numbers
-come back exactly as they were. JSON nested more than 127 levels, document included, gives `Encode`
+come back exactly as they were, but for one: `serde` holds the numbers of untagged enums and
+flattened fields as `f64`, and there the `f32` `7.038531e-26` changes in its last bit. JSON nested more than 127 levels, document included, gives `Encode`
 in the typed functions, which could not read it back; dynamic values have only the limit of
 [Schema](#schema).
 
