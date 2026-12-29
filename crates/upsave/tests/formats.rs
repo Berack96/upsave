@@ -247,6 +247,30 @@ fn value_the_format_cannot_hold_gives_encode_error() {
     assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
 }
 
+/// `serde_json` writes the text of a `RawValue` as it is, and any type can take its form.
+#[test]
+fn json_that_does_not_parse_is_not_written() {
+    struct Raw(&'static str);
+    impl Serialize for Raw {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeStruct;
+            let name = "$serde_json::private::RawValue";
+            let mut raw = s.serialize_struct(name, 1)?;
+            raw.serialize_field(name, self.0)?;
+            raw.end()
+        }
+    }
+    let header = header(Format::Json, Compression::None);
+    assert!(encode(&Raw("[1, 2]"), &meta(), &header).is_ok());
+    for text in ["", "[1,", "1 2", "\"open"] {
+        let result = encode(&Raw(text), &meta(), &header);
+        assert!(
+            matches!(result, Err(Error::Encode(_))),
+            "{text}: {result:?}"
+        );
+    }
+}
+
 /// `data = 5` would come before the tables that tell a TOML save.
 #[cfg(feature = "toml")]
 #[test]

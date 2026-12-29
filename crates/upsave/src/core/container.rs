@@ -696,11 +696,7 @@ pub(crate) fn encode_text<T: Serialize>(
     if json && max_depth != usize::MAX {
         check_nesting(&text, max_depth)?;
     }
-    let canonical = match json {
-        true => without_digest(&text, ""),
-        false => canonical(format, &text).map(|(_, canonical)| canonical),
-    }
-    .map_err(|e| Error::Encode(e.to_string()))?;
+    let (_, canonical) = canonical(format, &text).map_err(|e| Error::Encode(e.to_string()))?;
     // The first empty string of every format: only the schema hash comes before.
     let at = text.windows(2).position(|w| w == b"\"\"").unwrap() + 1;
     let digest = format!("{:016x}", xxh3_64(&canonical));
