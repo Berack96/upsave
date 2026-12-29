@@ -46,7 +46,9 @@ Writing applies `Limits::max_payload` as reading does, so what is saved loads wi
 data over it gives `PayloadTooLarge` and nothing is written. The limit counts the uncompressed
 payload, or the whole text of a text document, and with a schema (`encode_saveable`,
 `encode_dynamic`, `load_dynamic` with `rewrite`, `migrate_folder`) also the memory of the decoded
-values. The functions without a `limits` argument use the default one.
+values. The functions without a `limits` argument use the default one. `replace_meta` and `save_meta`
+have no schema, so they check only the size: they can rewrite the metadata of a file whose values
+take too much memory to load.
 
 ## Encryption
 
@@ -204,9 +206,12 @@ file they write is encrypted by the current key. The backup stays as the origina
   fails the checks is not kept as a backup.
 - An encrypted previous file is checked by decrypting it (`write_with_backups_encrypted`, `save` in
   Godot). If no key of the ring decrypts it, it can be damaged or only need another key: it is
-  copied to `<name>.key<id>.bak`, with the `key_id` it has, replacing an earlier copy, and the
-  backups do not move. `write_with_backups` has no keys: it checks only the header of an encrypted
+  copied to `<name>.key<id>.bak`, with the `key_id` it has, and the backups do not move. `write_with_backups` has no keys: it checks only the header of an encrypted
   file, and rotates it if the new file is encrypted too.
+- A previous file over `Limits::max_payload` can be damaged too: it is copied to `<name>.large.bak`
+  and the backups do not move.
+- If `<name>.key<id>.bak` or `<name>.large.bak` already holds another file, it stays, and the new
+  copy goes to `….bak2`, replacing an earlier one.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
   in order and returns the first one that loads; `load_or_recover_encrypted` does the same with a
   key ring, for encrypted files. In Godot, a file encrypted with a key that is not in `keys` is not

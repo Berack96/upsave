@@ -101,8 +101,9 @@ pub struct Upsave {
     /// One of the `COMPRESSION_*` constants.
     #[var]
     compression: i64,
-    /// Previous versions of a file kept as `<path>.bak1` … `<path>.bakN`. An encrypted one that no
-    /// key of `keys` decrypts is kept apart, as `<path>.key<id>.bak`.
+    /// Previous versions of a file kept as `<path>.bak1` … `<path>.bakN`. One that cannot be checked
+    /// is kept apart: `<path>.key<id>.bak` if no key of `keys` decrypts it, `<path>.large.bak` if it
+    /// is over `max_payload`.
     #[var]
     backups: i64,
     /// Largest uncompressed payload, in bytes: the memory the loaded data may take. Data over it is

@@ -65,8 +65,8 @@ pub fn write_with_backups_encrypted(
 }
 
 /// Writes `bytes` to `path`, first rotating the backups if `check` says the current file is good.
-/// A file it cannot decrypt (`false`) may be good or damaged: it goes to `<name>.key<id>.bak`, so
-/// that neither it nor a good backup is lost.
+/// A file it cannot decrypt (`false`) or over the limits may be good or damaged: it is kept apart,
+/// so that neither it nor a good backup is lost.
 fn rotate(
     path: &Path,
     bytes: &[u8],
@@ -79,8 +79,7 @@ fn rotate(
     };
     if let Some(current) = current.filter(|_| backups > 0) {
         match check(&current) {
-            // Over the limits, it is not known to be corrupted.
-            Ok(true) | Err(Error::PayloadTooLarge { .. }) => {
+            Ok(true) => {
                 for n in (1..backups).rev() {
                     match fs::rename(backup_path(path, n), backup_path(path, n + 1)) {
                         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -89,16 +88,24 @@ fn rotate(
                 }
                 write_atomic(backup_path(path, 1), &current)?;
             }
-            Ok(false) => {
-                let mut name = path.as_os_str().to_owned();
-                name.push(format!(".key{}.bak", current[7]));
-                write_atomic(PathBuf::from(name), &current)?;
-            }
+            Ok(false) => keep_apart(path, &format!("key{}", current[7]), &current)?,
+            Err(Error::PayloadTooLarge { .. }) => keep_apart(path, "large", &current)?,
             // A corrupted file is not a backup: rotating it would push out the good ones.
             Err(_) => {}
         }
     }
     write_atomic(path, bytes)
+}
+
+/// Copies the file to `<name>.<why>.bak`, or to `<name>.<why>.bak2` if that one is taken: the first
+/// copy stays, the second is always the latest.
+fn keep_apart(path: &Path, why: &str, current: &[u8]) -> Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(format!(".{why}.bak"));
+    if fs::exists(&name)? && fs::read(&name)? != current {
+        name.push("2");
+    }
+    write_atomic(PathBuf::from(name), current)
 }
 
 /// Loads `path`, or the most recent of its `backups` backups that loads if `path` does not.

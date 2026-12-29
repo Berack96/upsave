@@ -385,7 +385,7 @@ fn metadata_and_checks_use_the_given_limits() {
 }
 
 #[test]
-fn a_file_over_the_limit_is_kept_as_a_backup() {
+fn a_file_over_the_limit_is_kept_apart_from_the_backups() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("slot1.sav");
     let header = Header {
@@ -395,7 +395,47 @@ fn a_file_over_the_limit_is_kept_as_a_backup() {
     let bytes = encode(&state(), &meta(), &header).unwrap();
     fs::write(&path, &bytes).unwrap();
     let small = encode(&State::new(), &meta(), &header).unwrap();
+    fs::write(backup_path(&path, 1), &small).unwrap();
     write_with_backups_with(&path, &small, 1, &limits(2000)).unwrap();
-    assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), bytes);
     assert_eq!(fs::read(&path).unwrap(), small);
+    assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), small);
+    assert_eq!(
+        fs::read(dir.path().join("slot1.sav.large.bak")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn a_damaged_file_that_looks_too_large_does_not_replace_a_good_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot1.sav");
+    let backup = backup_path(&path, 1);
+    let header = Header {
+        format: Format::Json,
+        compression: Compression::None,
+        ..Header::default()
+    };
+    let good = encode(&State::new(), &meta(), &header).unwrap();
+    let max = limits(good.len());
+    fs::write(&backup, &good).unwrap();
+    fs::write(&path, [good.as_slice(), b" "].concat()).unwrap();
+    write_with_backups_with(&path, &good, 1, &max).unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), good, "JSON");
+
+    #[cfg(feature = "encrypt")]
+    {
+        let keys = upsave::KeyRing::new(1, [7; 32]);
+        let header = Header {
+            format: Format::Binary,
+            ..header
+        };
+        let state = vec![7u8; 1000];
+        let good = upsave::encode_encrypted(&state, &meta(), &header, &keys).unwrap();
+        let mut damaged = good.clone();
+        damaged[0] ^= 1;
+        fs::write(&backup, &good).unwrap();
+        fs::write(&path, &damaged).unwrap();
+        upsave::write_with_backups_encrypted(&path, &good, 1, &keys, &limits(1024)).unwrap();
+        assert_eq!(fs::read(&backup).unwrap(), good, "encrypted");
+    }
 }

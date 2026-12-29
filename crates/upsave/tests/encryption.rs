@@ -298,3 +298,18 @@ fn a_file_of_a_missing_key_is_kept_apart_from_the_backups() {
         fs::remove_file(apart).unwrap();
     }
 }
+
+#[test]
+fn the_first_file_kept_apart_is_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot1.sav");
+    let other = KeyRing::new(2, [2; 32]);
+    let files = [file(), file(), file()];
+    for unknown in &files {
+        fs::write(&path, unknown).unwrap();
+        write_with_backups_encrypted(&path, &file(), 1, &other, &Limits::default()).unwrap();
+    }
+    let read = |name: &str| fs::read(dir.path().join(name)).unwrap();
+    assert_eq!(read("slot1.sav.key1.bak"), files[0]);
+    assert_eq!(read("slot1.sav.key1.bak2"), files[2]);
+}
