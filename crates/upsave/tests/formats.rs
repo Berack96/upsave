@@ -167,6 +167,8 @@ fn edited_text_gives_digest_mismatch() {
         ("\"Ada\"", "\"Bob\""),
         ("\"Game 1\"", "\"Game 2\""),
         ("\"schema_version\": 515", "\"schema_version\": 514"),
+        ("\"container_version\": 1", "\"container_version\": 3"),
+        ("\"format\": 1", "\"format\": 2"),
         ("\"a0a1", "\"b0a1"),
     ];
     for (from, to) in edits {
@@ -241,6 +243,9 @@ fn text_with_another_version_or_format_is_unsupported() {
     for (field, value) in [("container_version", 2), ("format", 0)] {
         let mut altered = doc.clone();
         altered["upsave"][field] = value.into();
+        altered["upsave"].as_object_mut().unwrap().remove("digest");
+        let digest = xxhash_rust::xxh3::xxh3_64(&serde_json::to_vec(&altered).unwrap());
+        altered["upsave"]["digest"] = format!("{digest:016x}").into();
         let result = decode::<State>(&serde_json::to_vec(&altered).unwrap());
         assert!(
             matches!(result, Err(Error::UnsupportedContainer)),

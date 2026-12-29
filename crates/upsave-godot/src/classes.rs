@@ -10,9 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use godot::classes::{Json, Object, ProjectSettings};
 use godot::prelude::*;
 use upsave::{
-    Compression, Error, KeyRing, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations,
-    Schema, Value, backup_path, decode_dynamic, decode_dynamic_encrypted, encode_dynamic,
-    encode_dynamic_encrypted, load_dynamic, load_dynamic_encrypted, write_with_backups,
+    Compression, Error, Format, KeyRing, Limits, LoadOptions, Meta, MigrateFn, Migration,
+    Migrations, Schema, Value, backup_path, decode_dynamic, decode_dynamic_encrypted,
+    encode_dynamic_encrypted, encode_dynamic_with, load_dynamic, load_dynamic_encrypted,
+    write_with_backups,
 };
 
 use crate::convert::{to_objects, to_value, to_variant};
@@ -93,6 +94,10 @@ pub struct UpsaveResult {
 pub struct Upsave {
     #[var]
     migrations: Option<Gd<SaveMigrations>>,
+    /// Format of the files saved, one of the `FORMAT_*` constants: `FORMAT_JSON` is readable in a
+    /// text editor with `COMPRESSION_NONE` and no `keys`. Files of any format still load.
+    #[var]
+    format: i64,
     /// One of the `COMPRESSION_*` constants.
     #[var]
     compression: i64,
@@ -117,6 +122,7 @@ impl IRefCounted for Upsave {
     fn init(base: Base<RefCounted>) -> Self {
         Self {
             migrations: None,
+            format: Self::FORMAT_BINARY,
             compression: Self::COMPRESSION_FAST,
             backups: 3,
             max_payload: upsave::DEFAULT_MAX_PAYLOAD as i64,
@@ -129,6 +135,11 @@ impl IRefCounted for Upsave {
 
 #[godot_api]
 impl Upsave {
+    #[constant]
+    pub const FORMAT_BINARY: i64 = 0;
+    #[constant]
+    pub const FORMAT_JSON: i64 = 1;
+
     #[constant]
     pub const COMPRESSION_NONE: i64 = 0;
     #[constant]
@@ -184,6 +195,11 @@ impl Upsave {
                 .expect("a chain has its latest version");
             let value =
                 to_value(schema, &schema.root, &data.to_variant()).map_err(Error::Encode)?;
+            let format = match self.format {
+                Self::FORMAT_BINARY => Format::Binary,
+                Self::FORMAT_JSON => Format::Json,
+                other => return Err(Error::Encode(format!("unknown format {other}"))),
+            };
             let compression = match self.compression {
                 Self::COMPRESSION_NONE => Compression::None,
                 Self::COMPRESSION_FAST => Compression::Fast,
@@ -192,8 +208,10 @@ impl Upsave {
             };
             let meta = meta_from(&meta);
             let bytes = match self.key_ring().map_err(Error::Encode)? {
-                Some(keys) => encode_dynamic_encrypted(&value, &meta, compression, &chain, &keys)?,
-                None => encode_dynamic(&value, &meta, compression, &chain)?,
+                Some(keys) => {
+                    encode_dynamic_encrypted(&value, &meta, format, compression, &chain, &keys)?
+                }
+                None => encode_dynamic_with(&value, &meta, format, compression, &chain)?,
             };
             let backups = u32::try_from(self.backups).map_err(|_| {
                 Error::Encode(format!("backups must be 0 or more, not {}", self.backups))

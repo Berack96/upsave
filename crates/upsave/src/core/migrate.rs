@@ -4,14 +4,15 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::container::{decode_payload, encode_payload};
+use super::container::{decode_payload, encode_payload, is_save};
 #[cfg(feature = "encrypt")]
 use super::container::{decode_payload_encrypted, encode_payload_encrypted};
+use super::json::{Typed, decode_json};
 #[cfg(feature = "encrypt")]
 use crate::KeyRing;
 use crate::{
-    Compression, Error, Format, Header, Limits, Loaded, MAGIC, Meta, Result, Schema, Value,
-    decode_value_with, encode_value, write_atomic,
+    Compression, Error, Format, Header, Limits, Loaded, Meta, Result, Schema, Value,
+    decode_value_with, encode, encode_value, write_atomic,
 };
 
 /// Converts the value of version `N - 1` into the value of version `N`.
@@ -90,7 +91,10 @@ impl Migrations {
             });
         }
 
-        let mut value = decode_value_with(schema, payload, &options.limits)?;
+        let mut value = match header.format {
+            Format::Json => decode_json(schema, payload, &options.limits)?,
+            _ => decode_value_with(schema, payload, &options.limits)?,
+        };
         for step in steps {
             let failed = |message: String| Error::MigrationFailed {
                 version: step.version,
@@ -120,40 +124,69 @@ pub fn encode_dynamic(
     compression: Compression,
     migrations: &Migrations,
 ) -> Result<Vec<u8>> {
-    let (header, payload) = latest_payload(value, compression, migrations)?;
-    encode_payload(&payload, meta, &header)
+    encode_dynamic_with(value, meta, Format::Binary, compression, migrations)
 }
 
-/// `encode_dynamic` with the payload encrypted by the current key of `keys`.
+/// `encode_dynamic` in `format`: only `Binary` and `Json` are supported.
+pub fn encode_dynamic_with(
+    value: &Value,
+    meta: &Meta,
+    format: Format,
+    compression: Compression,
+    migrations: &Migrations,
+) -> Result<Vec<u8>> {
+    let (header, payload, typed) = latest(value, format, compression, migrations)?;
+    match format {
+        Format::Json => encode(&typed, meta, &header),
+        _ => encode_payload(&payload, meta, &header),
+    }
+}
+
+/// `encode_dynamic_with` with the payload encrypted by the current key of `keys`.
 #[cfg(feature = "encrypt")]
 pub fn encode_dynamic_encrypted(
     value: &Value,
     meta: &Meta,
+    format: Format,
     compression: Compression,
     migrations: &Migrations,
     keys: &KeyRing,
 ) -> Result<Vec<u8>> {
-    let (header, payload) = latest_payload(value, compression, migrations)?;
-    encode_payload_encrypted(&payload, meta, &header, keys)
+    let (header, payload, typed) = latest(value, format, compression, migrations)?;
+    match format {
+        Format::Json => crate::encode_encrypted(&typed, meta, &header, keys),
+        _ => encode_payload_encrypted(&payload, meta, &header, keys),
+    }
 }
 
-/// `value` serialized with the schema of the latest version, and the header of its file.
-fn latest_payload(
-    value: &Value,
+/// `value` checked against the schema of the latest version: the header of its file, its binary
+/// payload, and `value` as `serde` can write it in the other formats.
+fn latest<'a>(
+    value: &'a Value,
+    format: Format,
     compression: Compression,
-    migrations: &Migrations,
-) -> Result<(Header, Vec<u8>)> {
+    migrations: &'a Migrations,
+) -> Result<(Header, Vec<u8>, Typed<'a>)> {
+    if !matches!(format, Format::Binary | Format::Json) {
+        return Err(Error::UnsupportedContainer);
+    }
     let latest = migrations.latest();
     let schema = migrations
         .schema(latest)
         .expect("a chain has its latest version");
     let header = Header {
-        format: Format::Binary,
+        format,
         compression,
         schema_version: latest,
         schema_hash: schema.hash(),
     };
-    Ok((header, encode_value(schema, value)?))
+    let payload = encode_value(schema, value)?;
+    let typed = Typed {
+        schema,
+        ty: &schema.root,
+        value,
+    };
+    Ok((header, payload, typed))
 }
 
 /// Decodes a file of any known version and brings its value to the latest one.
@@ -183,7 +216,7 @@ fn migrate_payload(
     migrations: &Migrations,
     options: &LoadOptions,
 ) -> Result<Loaded<Value>> {
-    if header.format != Format::Binary {
+    if !matches!(header.format, Format::Binary | Format::Json) {
         return Err(Error::UnsupportedContainer);
     }
     let value = migrations.upgrade(&header, &payload, options)?;
@@ -205,7 +238,14 @@ pub fn load_dynamic(
         migrations.latest(),
         options.rewrite,
         |bytes| decode_dynamic(bytes, migrations, options),
-        |l| encode_dynamic(&l.value, &l.meta, l.header.compression, migrations),
+        |l| {
+            let Header {
+                format,
+                compression,
+                ..
+            } = l.header;
+            encode_dynamic_with(&l.value, &l.meta, format, compression, migrations)
+        },
     )
 }
 
@@ -223,7 +263,14 @@ pub fn load_dynamic_encrypted(
         migrations.latest(),
         options.rewrite,
         |bytes| decode_dynamic_encrypted(bytes, migrations, options, keys),
-        |l| encode_dynamic_encrypted(&l.value, &l.meta, l.header.compression, migrations, keys),
+        |l| {
+            let Header {
+                format,
+                compression,
+                ..
+            } = l.header;
+            encode_dynamic_encrypted(&l.value, &l.meta, format, compression, migrations, keys)
+        },
     )
 }
 
@@ -264,8 +311,8 @@ pub struct FolderReport {
 }
 
 /// Brings every save in `dir` to the latest version with `load_dynamic`, rewriting it after the
-/// backup of its version; backups (`.bak…`) and files that are not binary saves are skipped. A dry run only decodes and migrates in
-/// memory.
+/// backup of its version; backups (`.bak…`) and files that are not binary or JSON saves are
+/// skipped. A dry run only decodes and migrates in memory.
 pub fn migrate_folder(
     dir: impl AsRef<Path>,
     migrations: &Migrations,
@@ -334,7 +381,7 @@ fn migrate_folder_with(
     };
     for path in paths {
         let bytes = match fs::read(&path) {
-            Ok(bytes) if !bytes.starts_with(&MAGIC) => continue,
+            Ok(bytes) if !is_save(&bytes) => continue,
             Ok(bytes) => bytes,
             Err(e) => {
                 report.failed.push((path, e.into()));

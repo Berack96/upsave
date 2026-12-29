@@ -52,11 +52,9 @@ pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Resu
         pos: 0,
         budget: limit,
     };
-    let fail = |f: Fail| match f.too_large {
-        true => Error::PayloadTooLarge { limit },
-        false => Error::Decode(f.message()),
-    };
-    let value = reader.value(schema, &schema.root, 0).map_err(fail)?;
+    let value = reader
+        .value(schema, &schema.root, 0)
+        .map_err(|f| f.into_decode(limit))?;
     if reader.pos != bytes.len() {
         return Err(Error::Decode("bytes left after the data".into()));
     }
@@ -68,7 +66,7 @@ pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Resu
 const MAX_DEPTH: usize = 128;
 
 /// The depth inside `ty`, for a value at `depth`.
-fn nest(ty: &Type, depth: usize) -> Step<usize> {
+pub(super) fn nest(ty: &Type, depth: usize) -> Step<usize> {
     if !matches!(ty, Type::List(_) | Type::Map(..) | Type::Ref(_)) {
         return Ok(depth);
     }
@@ -79,7 +77,7 @@ fn nest(ty: &Type, depth: usize) -> Step<usize> {
 }
 
 /// An error with the path to the value, filled while unwinding.
-struct Fail {
+pub(super) struct Fail {
     path: Vec<String>,
     message: String,
     /// The decoded values would take more memory than `Limits::max_payload`.
@@ -87,7 +85,7 @@ struct Fail {
 }
 
 impl Fail {
-    fn new(message: impl Into<String>) -> Fail {
+    pub(super) fn new(message: impl Into<String>) -> Fail {
         Fail {
             path: Vec::new(),
             message: message.into(),
@@ -95,7 +93,7 @@ impl Fail {
         }
     }
 
-    fn at(mut self, name: impl Into<String>) -> Fail {
+    pub(super) fn at(mut self, name: impl Into<String>) -> Fail {
         self.path.push(name.into());
         self
     }
@@ -107,9 +105,26 @@ impl Fail {
         self.path.reverse();
         format!("{}: {}", self.path.join("."), self.message)
     }
+
+    /// The error of a decoding with `max_payload` set to `limit`.
+    pub(super) fn into_decode(self, limit: usize) -> Error {
+        match self.too_large {
+            true => Error::PayloadTooLarge { limit },
+            false => Error::Decode(self.message()),
+        }
+    }
 }
 
-type Step<T = ()> = std::result::Result<T, Fail>;
+/// Takes `bytes` from the memory the decoded values may still use.
+pub(super) fn spend(budget: &mut usize, bytes: usize) -> Step {
+    *budget = budget.checked_sub(bytes).ok_or_else(|| Fail {
+        too_large: true,
+        ..Fail::new("the values take too much memory")
+    })?;
+    Ok(())
+}
+
+pub(super) type Step<T = ()> = std::result::Result<T, Fail>;
 
 fn mismatch(ty: &Type, value: &Value) -> Fail {
     let kind = match value {
@@ -213,7 +228,7 @@ fn encode(schema: &Schema, ty: &Type, value: &Value, depth: usize, out: &mut Vec
     Ok(())
 }
 
-fn float_of(value: &Value) -> Option<f64> {
+pub(super) fn float_of(value: &Value) -> Option<f64> {
     match *value {
         Value::Float(f) => Some(f),
         Value::Int(i) => Some(i as f64),
@@ -223,7 +238,7 @@ fn float_of(value: &Value) -> Option<f64> {
 }
 
 /// Number of `f32` components of a Godot value type.
-fn components(ty: &Type) -> Option<usize> {
+pub(super) fn components(ty: &Type) -> Option<usize> {
     match ty {
         Type::Vector2 => Some(2),
         Type::Vector3 => Some(3),
@@ -255,7 +270,7 @@ fn encode_fields(
 }
 
 /// The order of the keys of a Rust `BTreeMap`, for keys already checked against the key type.
-fn key_order(a: &Value, b: &Value) -> Ordering {
+pub(super) fn key_order(a: &Value, b: &Value) -> Ordering {
     let number = |v: &Value| match *v {
         Value::Int(i) => Some(i as i128),
         Value::UInt(u) => Some(u as i128),
@@ -271,7 +286,7 @@ fn key_order(a: &Value, b: &Value) -> Ordering {
     }
 }
 
-fn named<'a>(schema: &'a Schema, name: &str) -> Step<&'a TypeDef> {
+pub(super) fn named<'a>(schema: &'a Schema, name: &str) -> Step<&'a TypeDef> {
     schema
         .types
         .get(name)
@@ -299,11 +314,7 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn spend(&mut self, bytes: usize) -> Step {
-        self.budget = self.budget.checked_sub(bytes).ok_or_else(|| Fail {
-            too_large: true,
-            ..Fail::new("the values take too much memory")
-        })?;
-        Ok(())
+        spend(&mut self.budget, bytes)
     }
 
     fn take(&mut self, n: usize) -> Step<&[u8]> {

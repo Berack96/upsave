@@ -91,15 +91,20 @@ text gives the format: `{` JSON, `(` RON, `[` TOML.
 |---|---|
 | The text, decompressed, is at most `Limits::max_payload` bytes | `PayloadTooLarge` |
 | The text starts as one of the formats | `WrongMagic` |
-| The text parses: unparseable text counts as corrupted | `DigestMismatch` |
+| The file decompresses and the text parses: anything else counts as corrupted | `DigestMismatch` |
 | The document has a valid `upsave` object | `WrongMagic` |
-| `container_version` and `format` are known and `format` matches the text | `UnsupportedContainer` |
 | `digest` matches | `DigestMismatch` |
+| `container_version` and `format` are known and `format` matches the text | `UnsupportedContainer` |
 | `schema_hash` is 32 hex digits | `HeaderCorrupted` |
 | Metadata and state decode as the expected types | `Decode` |
 
-`read_meta` reads a text file whole. Replacing the metadata does not work on text files, and the
-migrations (`decode_dynamic`, `load_dynamic`) work only on the binary container with format `0`.
+`read_meta` reads a text file whole. The migrations (`decode_dynamic`, `load_dynamic`) work on the
+formats binary and JSON, in the container or as a text document; the others give
+`UnsupportedContainer`.
+
+`data` is what `serde` writes for the Rust types of the schema: Godot value types are lists of their
+components, map keys are strings, an enum is the name of its variant or `{"Variant": content}`.
+JSON has no infinite or NaN numbers: `encode_dynamic_with` gives `Encode` for them.
 
 ## Reading
 
@@ -116,8 +121,8 @@ deserializer.
 | The uncompressed payload is at most `Limits::max_payload` bytes, 256 MiB by default | `PayloadTooLarge` |
 | Metadata and payload decode as the expected types | `Decode` |
 
-The slot list reads only the header and the metadata (`read_meta`): it checks `header_crc` but not
-the digest, which needs the payload.
+The slot list reads only the header and the metadata (`read_meta`): of a container it checks
+`header_crc` but not the digest, which needs the payload.
 
 Replacing the metadata (`replace_meta`, `save_meta` on a file) writes the same payload bytes behind
 the new header and metadata, with the digest computed again; a text document keeps the same data,
@@ -179,7 +184,7 @@ writing.
 | Each migration succeeds and returns a value of its schema | `MigrationFailed` |
 
 Before a migration, `load_dynamic` copies the file to `<name>.v<version>.bak`; with `rewrite` it
-then writes the file again at the latest version, with the same compression and metadata.
+then writes the file again at the latest version, with the same format, compression and metadata.
 `encode_dynamic_encrypted`, `decode_dynamic_encrypted`, `load_dynamic_encrypted` and
 `migrate_folder_encrypted` do the same with a key ring: they also read encrypted files, and every
 file they write is encrypted by the current key. The backup stays as the original was.

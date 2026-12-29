@@ -5,6 +5,7 @@ mod diff;
 mod error;
 mod file;
 mod frozen;
+mod json;
 mod migrate;
 mod saveable;
 mod schema;
@@ -27,7 +28,7 @@ pub use file::{load_or_recover_encrypted, save_meta_encrypted};
 pub use frozen::{Frozen, migrate_frozen, take_field};
 pub use migrate::{
     FolderReport, LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic,
-    load_dynamic, migrate_folder, version_backup_path,
+    encode_dynamic_with, load_dynamic, migrate_folder, version_backup_path,
 };
 #[cfg(feature = "encrypt")]
 pub use migrate::{
