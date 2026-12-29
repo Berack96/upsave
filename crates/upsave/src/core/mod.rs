@@ -15,7 +15,7 @@ pub use container::{
     Loaded, MAGIC, Meta, decode, decode_with, encode, read_meta, replace_meta, verify,
 };
 #[cfg(feature = "encrypt")]
-pub use container::{KeyRing, decode_encrypted, encode_encrypted, replace_meta_encrypted};
+pub use container::{KeyRing, decode_encrypted, encode_encrypted, key_id, replace_meta_encrypted};
 pub use diff::{FieldsDiff, SchemaDiff, TypeChange, TypeDiff, VariantsDiff, compatible};
 pub use error::{Error, Result};
 pub use file::{
@@ -28,6 +28,11 @@ pub use frozen::{Frozen, migrate_frozen, take_field};
 pub use migrate::{
     FolderReport, LoadOptions, MigrateFn, Migration, Migrations, decode_dynamic, encode_dynamic,
     load_dynamic, migrate_folder, version_backup_path,
+};
+#[cfg(feature = "encrypt")]
+pub use migrate::{
+    decode_dynamic_encrypted, encode_dynamic_encrypted, load_dynamic_encrypted,
+    migrate_folder_encrypted,
 };
 pub use saveable::{
     Registry, Rename, Saveable, decode_saveable, distinct_names, encode_saveable, load_saveable,

@@ -5,6 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::container::{decode_payload, encode_payload};
+#[cfg(feature = "encrypt")]
+use super::container::{decode_payload_encrypted, encode_payload_encrypted};
+#[cfg(feature = "encrypt")]
+use crate::KeyRing;
 use crate::{
     Compression, Error, Format, Header, Limits, Loaded, MAGIC, Meta, Result, Schema, Value,
     decode_value_with, encode_value, write_atomic,
@@ -116,6 +120,29 @@ pub fn encode_dynamic(
     compression: Compression,
     migrations: &Migrations,
 ) -> Result<Vec<u8>> {
+    let (header, payload) = latest_payload(value, compression, migrations)?;
+    encode_payload(&payload, meta, &header)
+}
+
+/// `encode_dynamic` with the payload encrypted by the current key of `keys`.
+#[cfg(feature = "encrypt")]
+pub fn encode_dynamic_encrypted(
+    value: &Value,
+    meta: &Meta,
+    compression: Compression,
+    migrations: &Migrations,
+    keys: &KeyRing,
+) -> Result<Vec<u8>> {
+    let (header, payload) = latest_payload(value, compression, migrations)?;
+    encode_payload_encrypted(&payload, meta, &header, keys)
+}
+
+/// `value` serialized with the schema of the latest version, and the header of its file.
+fn latest_payload(
+    value: &Value,
+    compression: Compression,
+    migrations: &Migrations,
+) -> Result<(Header, Vec<u8>)> {
     let latest = migrations.latest();
     let schema = migrations
         .schema(latest)
@@ -126,7 +153,7 @@ pub fn encode_dynamic(
         schema_version: latest,
         schema_hash: schema.hash(),
     };
-    encode_payload(&encode_value(schema, value)?, meta, &header)
+    Ok((header, encode_value(schema, value)?))
 }
 
 /// Decodes a file of any known version and brings its value to the latest one.
@@ -136,7 +163,26 @@ pub fn decode_dynamic(
     migrations: &Migrations,
     options: &LoadOptions,
 ) -> Result<Loaded<Value>> {
-    let (header, meta, payload) = decode_payload(bytes, &options.limits)?;
+    migrate_payload(decode_payload(bytes, &options.limits)?, migrations, options)
+}
+
+/// `decode_dynamic` that also reads the files encrypted with one of `keys`.
+#[cfg(feature = "encrypt")]
+pub fn decode_dynamic_encrypted(
+    bytes: &[u8],
+    migrations: &Migrations,
+    options: &LoadOptions,
+    keys: &KeyRing,
+) -> Result<Loaded<Value>> {
+    let decoded = decode_payload_encrypted(bytes, keys, &options.limits)?;
+    migrate_payload(decoded, migrations, options)
+}
+
+fn migrate_payload(
+    (header, meta, payload): (Header, Meta, Vec<u8>),
+    migrations: &Migrations,
+    options: &LoadOptions,
+) -> Result<Loaded<Value>> {
     if header.format != Format::Binary {
         return Err(Error::UnsupportedContainer);
     }
@@ -154,16 +200,47 @@ pub fn load_dynamic(
     migrations: &Migrations,
     options: &LoadOptions,
 ) -> Result<Loaded<Value>> {
-    let path = path.as_ref();
+    load_with(
+        path.as_ref(),
+        migrations.latest(),
+        options.rewrite,
+        |bytes| decode_dynamic(bytes, migrations, options),
+        |l| encode_dynamic(&l.value, &l.meta, l.header.compression, migrations),
+    )
+}
+
+/// `load_dynamic` that also reads the files encrypted with one of `keys`; `rewrite` encrypts the
+/// file by the current key, even if it was not encrypted.
+#[cfg(feature = "encrypt")]
+pub fn load_dynamic_encrypted(
+    path: impl AsRef<Path>,
+    migrations: &Migrations,
+    options: &LoadOptions,
+    keys: &KeyRing,
+) -> Result<Loaded<Value>> {
+    load_with(
+        path.as_ref(),
+        migrations.latest(),
+        options.rewrite,
+        |bytes| decode_dynamic_encrypted(bytes, migrations, options, keys),
+        |l| encode_dynamic_encrypted(&l.value, &l.meta, l.header.compression, migrations, keys),
+    )
+}
+
+fn load_with(
+    path: &Path,
+    latest: u16,
+    rewrite: bool,
+    decode: impl Fn(&[u8]) -> Result<Loaded<Value>>,
+    encode: impl Fn(&Loaded<Value>) -> Result<Vec<u8>>,
+) -> Result<Loaded<Value>> {
     let bytes = fs::read(path)?;
-    let loaded = decode_dynamic(&bytes, migrations, options)?;
+    let loaded = decode(&bytes)?;
     let version = loaded.header.schema_version;
-    if version < migrations.latest() {
+    if version < latest {
         write_atomic(version_backup_path(path, version), &bytes)?;
-        if options.rewrite {
-            let compression = loaded.header.compression;
-            let bytes = encode_dynamic(&loaded.value, &loaded.meta, compression, migrations)?;
-            write_atomic(path, &bytes)?;
+        if rewrite {
+            write_atomic(path, &encode(&loaded)?)?;
         }
     }
     Ok(loaded)
@@ -195,6 +272,49 @@ pub fn migrate_folder(
     options: &LoadOptions,
     dry_run: bool,
 ) -> Result<FolderReport> {
+    let rewrite = LoadOptions {
+        rewrite: true,
+        ..*options
+    };
+    migrate_folder_with(
+        dir.as_ref(),
+        migrations.latest(),
+        |path, bytes| match dry_run {
+            true => decode_dynamic(bytes, migrations, options),
+            false => load_dynamic(path, migrations, &rewrite),
+        },
+    )
+}
+
+/// `migrate_folder` that also reads the files encrypted with one of `keys`; the migrated files are
+/// encrypted by the current key.
+#[cfg(feature = "encrypt")]
+pub fn migrate_folder_encrypted(
+    dir: impl AsRef<Path>,
+    migrations: &Migrations,
+    options: &LoadOptions,
+    dry_run: bool,
+    keys: &KeyRing,
+) -> Result<FolderReport> {
+    let rewrite = LoadOptions {
+        rewrite: true,
+        ..*options
+    };
+    migrate_folder_with(
+        dir.as_ref(),
+        migrations.latest(),
+        |path, bytes| match dry_run {
+            true => decode_dynamic_encrypted(bytes, migrations, options, keys),
+            false => load_dynamic_encrypted(path, migrations, &rewrite, keys),
+        },
+    )
+}
+
+fn migrate_folder_with(
+    dir: &Path,
+    latest: u16,
+    load: impl Fn(&Path, &[u8]) -> Result<Loaded<Value>>,
+) -> Result<FolderReport> {
     let mut paths = Vec::new();
     for entry in fs::read_dir(dir)? {
         let path = entry?.path();
@@ -207,14 +327,10 @@ pub fn migrate_folder(
     }
     paths.sort();
     let mut report = FolderReport {
-        latest: migrations.latest(),
+        latest,
         migrated: Vec::new(),
         up_to_date: Vec::new(),
         failed: Vec::new(),
-    };
-    let rewrite = LoadOptions {
-        rewrite: true,
-        ..*options
     };
     for path in paths {
         let bytes = match fs::read(&path) {
@@ -225,11 +341,7 @@ pub fn migrate_folder(
                 continue;
             }
         };
-        let loaded = match dry_run {
-            true => decode_dynamic(&bytes, migrations, options),
-            false => load_dynamic(&path, migrations, &rewrite),
-        };
-        match loaded {
+        match load(&path, &bytes) {
             Ok(l) if l.header.schema_version == report.latest => report.up_to_date.push(path),
             Ok(l) => report.migrated.push((path, l.header.schema_version)),
             Err(e) => report.failed.push((path, e)),

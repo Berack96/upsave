@@ -53,6 +53,9 @@ files that are not encrypted, so a game can turn encryption on without a migrati
 encrypted can therefore replace an encrypted one unnoticed, there is no protection against the
 downgrade.
 
+The key is inside the game, so an expert can extract it and then read or forge the saves:
+encryption stops casual editing, not a determined player.
+
 ## Text formats
 
 Not encrypted, a JSON, RON or TOML file is a text document instead of the container, so the
@@ -177,6 +180,9 @@ writing.
 
 Before a migration, `load_dynamic` copies the file to `<name>.v<version>.bak`; with `rewrite` it
 then writes the file again at the latest version, with the same compression and metadata.
+`encode_dynamic_encrypted`, `decode_dynamic_encrypted`, `load_dynamic_encrypted` and
+`migrate_folder_encrypted` do the same with a key ring: they also read encrypted files, and every
+file they write is encrypted by the current key. The backup stays as the original was.
 
 ## Files on disk
 
@@ -188,7 +194,8 @@ then writes the file again at the latest version, with the same compression and 
   is checked.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
   in order and returns the first one that loads; `load_or_recover_encrypted` does the same with a
-  key ring, for encrypted files. A file over the size limit is not replaced by a
+  key ring, for encrypted files. In Godot, a file encrypted with a key that is not in `keys` is not
+  replaced by a backup: it gives `DecryptFailed`. A file over the size limit is not replaced by a
   backup: it gives `PayloadTooLarge`.
 
 ## Golden files
