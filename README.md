@@ -75,6 +75,20 @@ assert_eq!(loaded.value.player, "Ada");
 
 When `GameState` changes, compilation fails until you run `upsave makemigrations` to generate the next migration step.
 
+## JSON saves in Godot
+
+Files are saved in binary unless `format` says otherwise. To read a save in a text editor while debugging:
+
+```gdscript
+kit.format = Upsave.FORMAT_JSON
+kit.compression = Upsave.COMPRESSION_NONE  # otherwise the whole JSON file is compressed
+```
+
+- Loading recognizes the format from the file: `format` can change at any time, and old files still load and migrate. A file rewritten by a migration keeps its format.
+- With `keys` set the file is encrypted, so it is not readable even in JSON.
+- A file edited by hand does not load: its digest no longer matches (`ERR_DIGEST_MISMATCH`).
+- JSON has no infinite or NaN numbers: saving them gives `ERR_ENCODE`, while binary keeps them.
+
 ## Encryption in Godot
 
 Set `keys` (id `0`-`255` to 32 bytes) and `key_id`, the key that encrypts the files saved:

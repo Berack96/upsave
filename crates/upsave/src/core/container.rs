@@ -326,8 +326,12 @@ pub(crate) fn encode_payload(payload: &[u8], meta: &Meta, header: &Header) -> Re
     assemble(header, meta, &compress(header.compression, payload)?)
 }
 
-/// Verifies a container and returns its header, metadata and decompressed payload.
+/// Verifies a file and returns its header, metadata and decompressed payload: of a JSON
+/// document, its data.
 pub(crate) fn decode_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, Meta, Vec<u8>)> {
+    if !bytes.starts_with(&MAGIC) {
+        return decode_json_payload(bytes, limits);
+    }
     let (header, meta, payload) = split(bytes)?;
     unpack(header, meta, payload, limits)
 }
@@ -350,8 +354,38 @@ pub(crate) fn decode_payload_encrypted(
     keys: &KeyRing,
     limits: &Limits,
 ) -> Result<(Header, Meta, Vec<u8>)> {
+    if !bytes.starts_with(&MAGIC) {
+        return decode_json_payload(bytes, limits);
+    }
     let (header, meta, payload) = open(bytes, keys)?;
     unpack(header, meta, &payload, limits)
+}
+
+fn decode_json_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, Meta, Vec<u8>)> {
+    let (header, text) = open_text(bytes, limits)?;
+    if header.format != Format::Json {
+        return Err(Error::UnsupportedContainer);
+    }
+    let doc: Document<Box<serde_json::value::RawValue>> = deserialize(header.format, &text)?;
+    Ok((header, doc.meta, doc.data.get().as_bytes().to_vec()))
+}
+
+/// Whether `bytes` are a save `decode_payload` can read, maybe damaged: a container or a JSON
+/// document. A compressed file that does not decompress counts as one.
+pub(crate) fn is_save(bytes: &[u8]) -> bool {
+    if bytes.starts_with(&MAGIC) {
+        return true;
+    }
+    let is_json = |text: &[u8]| {
+        text.trim_ascii_start().starts_with(b"{") && text.windows(8).any(|w| w == b"\"upsave\"")
+    };
+    match text_compression(bytes) {
+        Ok(Compression::None) => is_json(bytes),
+        Ok(compression) => {
+            decompress(compression, bytes, DEFAULT_MAX_PAYLOAD).map_or(true, |text| is_json(&text))
+        }
+        Err(_) => true,
+    }
 }
 
 fn unpack(
@@ -485,14 +519,33 @@ fn encode_text<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<
 
 /// Decompresses a text file if needed, verifies its digest and decodes it.
 fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loaded<T>> {
-    let compression = if bytes.starts_with(&LZ4_MAGIC) {
-        Compression::Fast
+    let (header, text) = open_text(bytes, limits)?;
+    let doc: Document<T> = deserialize(header.format, &text)?;
+    Ok(Loaded {
+        header,
+        meta: doc.meta,
+        value: doc.data,
+    })
+}
+
+/// The compression of a text file, from its first bytes.
+fn text_compression(bytes: &[u8]) -> Result<Compression> {
+    if bytes.starts_with(&LZ4_MAGIC) {
+        Ok(Compression::Fast)
     } else if bytes.starts_with(&ZSTD_MAGIC) {
-        Compression::from_code(2)? // zstd, unsupported without the `zstd` feature
+        Compression::from_code(2) // zstd, unsupported without the `zstd` feature
     } else {
-        Compression::None
-    };
-    let text = decompress(compression, bytes, limits.max_payload)?;
+        Ok(Compression::None)
+    }
+}
+
+/// Decompresses a text file if needed and verifies its digest.
+fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
+    let compression = text_compression(bytes)?;
+    let text = decompress(compression, bytes, limits.max_payload).map_err(|e| match e {
+        Error::Decode(_) => Error::DigestMismatch,
+        e => e,
+    })?;
     let format = match text.iter().find(|b| !b.is_ascii_whitespace()) {
         Some(b'{') => Format::Json,
         #[cfg(feature = "ron")]
@@ -509,17 +562,13 @@ fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loa
         return Err(Error::DigestMismatch);
     }
     let schema_hash = parse_hash(&upsave.schema_hash).ok_or(Error::HeaderCorrupted)?;
-    let doc: Document<T> = deserialize(format, &text)?;
-    Ok(Loaded {
-        header: Header {
-            format,
-            compression,
-            schema_version: upsave.schema_version,
-            schema_hash,
-        },
-        meta: doc.meta,
-        value: doc.data,
-    })
+    let header = Header {
+        format,
+        compression,
+        schema_version: upsave.schema_version,
+        schema_hash,
+    };
+    Ok((header, text))
 }
 
 /// The `upsave` object of a text document and the canonical text of the document without the
