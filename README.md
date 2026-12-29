@@ -75,6 +75,26 @@ assert_eq!(loaded.value.player, "Ada");
 
 When `GameState` changes, compilation fails until you run `upsave makemigrations` to generate the next migration step.
 
+## Encryption in Godot
+
+Set `keys` (id `0`-`255` to 32 bytes) and `key_id`, the key that encrypts the files saved:
+
+```gdscript
+var kit := Upsave.new()
+kit.migrations = load("res://upsave/migrations/index.tres")
+kit.keys = {1: OLD_KEY, 2: NEW_KEY}  # PackedByteArray of 32 random bytes each
+kit.key_id = 2
+kit.save("user://slot1.sav", data, {"slot_name": "Slot 1"})
+var result := kit.load("user://slot1.sav", {})  # ERR_DECRYPT_FAILED if the key is missing or wrong
+```
+
+- Generate a key once with `Crypto.new().generate_random_bytes(32).hex_encode()` and turn it back into bytes with `hex_decode()`.
+- To change the key, add the new one and point `key_id` to it: files of the old keys still load, and the next save uses the new one.
+- Files saved in clear still load with `keys` set. A file in clear can therefore replace an encrypted one unnoticed.
+- `load`, `load_or_recover`, `save_meta`, `migrate_folder` and `SaveSlots` use the same keys. `read_meta` needs none: the metadata is always readable by anyone, and is authenticated only when the file is loaded.
+
+**The key ships inside the game, so an expert can extract it** and then read or forge the saves. Encryption stops casual editing, not a determined player: do not rely on it to protect secrets or to prevent cheating.
+
 ## Workspace Crates
 
 | Crate | Purpose |

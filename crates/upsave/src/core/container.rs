@@ -217,8 +217,7 @@ pub fn encode_encrypted<T: Serialize>(
     header: &Header,
     keys: &KeyRing,
 ) -> Result<Vec<u8>> {
-    let payload = compress(header.compression, &serialize(header.format, value)?)?;
-    seal(header, meta, &payload, keys)
+    encode_payload_encrypted(&serialize(header.format, value)?, meta, header, keys)
 }
 
 /// `decode_with` that also reads the files encrypted with one of `keys`.
@@ -231,8 +230,7 @@ pub fn decode_encrypted<T: DeserializeOwned>(
     if !bytes.starts_with(&MAGIC) {
         return decode_text(bytes, limits);
     }
-    let (header, meta, payload) = open(bytes, keys)?;
-    let (header, meta, payload) = unpack(header, meta, &payload, limits)?;
+    let (header, meta, payload) = decode_payload_encrypted(bytes, keys, limits)?;
     let value = deserialize(header.format, &payload)?;
     Ok(Loaded {
         header,
@@ -251,6 +249,14 @@ pub fn replace_meta_encrypted(bytes: &[u8], meta: &Meta, keys: &KeyRing) -> Resu
     }
     let (header, _, payload) = open(bytes, keys)?;
     seal(&header, meta, &payload, keys)
+}
+
+/// Id of the key that encrypted the container `bytes`; `None` if it is not encrypted or its
+/// header is not valid.
+#[cfg(feature = "encrypt")]
+pub fn key_id(bytes: &[u8]) -> Option<u8> {
+    parse_header(bytes).ok()?;
+    (bytes[5] & FLAG_ENCRYPTED != 0).then_some(bytes[7])
 }
 
 /// `split` that decrypts the payload of an encrypted container with `keys`.
@@ -324,6 +330,28 @@ pub(crate) fn encode_payload(payload: &[u8], meta: &Meta, header: &Header) -> Re
 pub(crate) fn decode_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, Meta, Vec<u8>)> {
     let (header, meta, payload) = split(bytes)?;
     unpack(header, meta, payload, limits)
+}
+
+/// `encode_payload` with the payload encrypted by the current key of `keys`.
+#[cfg(feature = "encrypt")]
+pub(crate) fn encode_payload_encrypted(
+    payload: &[u8],
+    meta: &Meta,
+    header: &Header,
+    keys: &KeyRing,
+) -> Result<Vec<u8>> {
+    seal(header, meta, &compress(header.compression, payload)?, keys)
+}
+
+/// `decode_payload` that also reads the containers encrypted with one of `keys`.
+#[cfg(feature = "encrypt")]
+pub(crate) fn decode_payload_encrypted(
+    bytes: &[u8],
+    keys: &KeyRing,
+    limits: &Limits,
+) -> Result<(Header, Meta, Vec<u8>)> {
+    let (header, meta, payload) = open(bytes, keys)?;
+    unpack(header, meta, &payload, limits)
 }
 
 fn unpack(

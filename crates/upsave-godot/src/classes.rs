@@ -10,8 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use godot::classes::{Json, Object, ProjectSettings};
 use godot::prelude::*;
 use upsave::{
-    Compression, Error, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations, Schema, Value,
-    backup_path, decode_dynamic, encode_dynamic, load_dynamic, write_with_backups,
+    Compression, Error, KeyRing, Limits, LoadOptions, Meta, MigrateFn, Migration, Migrations,
+    Schema, Value, backup_path, decode_dynamic, decode_dynamic_encrypted, encode_dynamic,
+    encode_dynamic_encrypted, load_dynamic, load_dynamic_encrypted, write_with_backups,
 };
 
 use crate::convert::{to_objects, to_value, to_variant};
@@ -101,6 +102,13 @@ pub struct Upsave {
     /// Largest uncompressed payload, in bytes: the memory the loaded data may take.
     #[var]
     max_payload: i64,
+    /// Encryption keys: id (`0`-`255`) to 32 bytes. If empty, files are saved in clear; otherwise
+    /// they are encrypted, and the files in clear or encrypted with any of these keys still load.
+    #[var]
+    keys: VarDictionary,
+    /// Id of the key of `keys` that encrypts the files saved.
+    #[var]
+    key_id: i64,
     base: Base<RefCounted>,
 }
 
@@ -112,6 +120,8 @@ impl IRefCounted for Upsave {
             compression: Self::COMPRESSION_FAST,
             backups: 3,
             max_payload: upsave::DEFAULT_MAX_PAYLOAD as i64,
+            keys: VarDictionary::new(),
+            key_id: 0,
             base,
         }
     }
@@ -180,7 +190,11 @@ impl Upsave {
                 Self::COMPRESSION_SMALL => Compression::Small,
                 other => return Err(Error::Encode(format!("unknown compression {other}"))),
             };
-            let bytes = encode_dynamic(&value, &meta_from(&meta), compression, &chain)?;
+            let meta = meta_from(&meta);
+            let bytes = match self.key_ring().map_err(Error::Encode)? {
+                Some(keys) => encode_dynamic_encrypted(&value, &meta, compression, &chain, &keys)?,
+                None => encode_dynamic(&value, &meta, compression, &chain)?,
+            };
             let backups = u32::try_from(self.backups).map_err(|_| {
                 Error::Encode(format!("backups must be 0 or more, not {}", self.backups))
             })?;
@@ -207,9 +221,15 @@ impl Upsave {
         let loaded = (|| {
             let chain = self.chain()?;
             let options = self.load_options(options)?;
-            let loaded = match write {
-                true => load_dynamic(globalize(path), &chain, &options)?,
-                false => decode_dynamic(&std::fs::read(globalize(path))?, &chain, &options)?,
+            let keys = self.key_ring().map_err(Error::Decode)?;
+            let path = globalize(path);
+            let loaded = match (write, &keys) {
+                (true, Some(keys)) => load_dynamic_encrypted(path, &chain, &options, keys)?,
+                (true, None) => load_dynamic(path, &chain, &options)?,
+                (false, Some(keys)) => {
+                    decode_dynamic_encrypted(&std::fs::read(path)?, &chain, &options, keys)?
+                }
+                (false, None) => decode_dynamic(&std::fs::read(path)?, &chain, &options)?,
             };
             let schema = chain
                 .schema(chain.latest())
@@ -235,18 +255,25 @@ impl Upsave {
     }
 
     /// `load`, but when the file is missing or corrupted, the most recent of its `backups` that
-    /// loads, without `rewrite`. A file that only needs a flag or a newer game is not replaced
-    /// by a backup.
+    /// loads, without `rewrite`. A file that only needs a flag, a newer game or a key missing from
+    /// `keys` is not replaced by a backup.
     #[func]
     fn load_or_recover(&self, path: GString, options: VarDictionary) -> Gd<UpsaveResult> {
         let result = self.load_path(&path, &options, true);
         let error = result.bind().error;
-        let damaged = [
+        let mut damaged = vec![
             Self::ERR_IO,
             Self::ERR_WRONG_MAGIC,
             Self::ERR_HEADER_CORRUPTED,
             Self::ERR_DIGEST_MISMATCH,
         ];
+        // With its key at hand, a file that does not decrypt is damaged.
+        let key_id = std::fs::read(globalize(&path))
+            .ok()
+            .and_then(|bytes| upsave::key_id(&bytes));
+        if key_id.is_some_and(|id| self.keys.contains_key(id as i64)) {
+            damaged.push(Self::ERR_DECRYPT_FAILED);
+        }
         // A write that fails after a good read (version backup, rewrite) does not damage the file.
         if damaged.contains(&error)
             && damaged.contains(&self.load_path(&path, &options, false).bind().error)
@@ -293,6 +320,27 @@ impl Upsave {
         result
     }
 
+    /// Replaces the metadata of a file with `meta`, as in `save`, without migrating its data. An
+    /// encrypted file is encrypted again with the key of `key_id`; a file in clear stays in clear.
+    #[func]
+    fn save_meta(&self, path: GString, meta: VarDictionary) -> Gd<UpsaveResult> {
+        let saved = (|| {
+            let (path, meta) = (globalize(&path), meta_from(&meta));
+            let keys = self.key_ring().map_err(Error::Encode)?;
+            match (upsave::save_meta(&path, &meta), keys) {
+                (Err(Error::DecryptFailed), Some(keys)) => {
+                    upsave::save_meta_encrypted(&path, &meta, &keys)
+                }
+                (result, _) => result,
+            }
+        })();
+        let mut result = UpsaveResult::new_gd();
+        if let Err(e) = saved {
+            result.bind_mut().fail(&e);
+        }
+        result
+    }
+
     /// Checks the header and the digest of a file without the migrations. An encrypted file is
     /// `OK` with a `message` saying that only its header was checked.
     #[func]
@@ -322,7 +370,13 @@ impl Upsave {
         let migrated = (|| {
             let chain = self.chain()?;
             let options = self.load_options(&options)?;
-            upsave::migrate_folder(globalize(&dir), &chain, &options, dry_run)
+            let dir = globalize(&dir);
+            match self.key_ring().map_err(Error::Decode)? {
+                Some(keys) => {
+                    upsave::migrate_folder_encrypted(dir, &chain, &options, dry_run, &keys)
+                }
+                None => upsave::migrate_folder(dir, &chain, &options, dry_run),
+            }
         })();
         let mut result = UpsaveResult::new_gd();
         match migrated {
@@ -378,6 +432,36 @@ impl Upsave {
             Err(e) => result.bind_mut().fail(&e),
         }
         result
+    }
+
+    /// The keys of `keys`, with the one of `key_id` as the current one; `None` if there are none.
+    fn key_ring(&self) -> Result<Option<KeyRing>, String> {
+        if self.keys.is_empty() {
+            return Ok(None);
+        }
+        let mut keys = BTreeMap::new();
+        for (id, key) in self.keys.iter_shared() {
+            let id = id
+                .try_to::<u8>()
+                .map_err(|_| format!("keys: the id {id} is not an integer from 0 to 255"))?;
+            let key = key
+                .try_to::<PackedByteArray>()
+                .ok()
+                .and_then(|key| <[u8; 32]>::try_from(key.as_slice()).ok())
+                .ok_or(format!(
+                    "keys: key {id} is not a PackedByteArray of 32 bytes"
+                ))?;
+            keys.insert(id, key);
+        }
+        let current = u8::try_from(self.key_id)
+            .ok()
+            .and_then(|id| Some((id, *keys.get(&id)?)))
+            .ok_or(format!("key_id {} is not in keys", self.key_id))?;
+        let ring = KeyRing::new(current.0, current.1);
+        Ok(Some(
+            keys.into_iter()
+                .fold(ring, |ring, (id, key)| ring.old(id, key)),
+        ))
     }
 
     /// `allow_destructive` and `rewrite` of `options`, with the limits of this `Upsave`.
