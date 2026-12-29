@@ -502,11 +502,11 @@ impl Reader<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::value::memory;
+    use super::super::value::{check_value_memory, encode_value_checked, memory};
     use super::*;
     use crate::{Error, decode_value_with, encode_value};
 
-    /// Writing counts the memory of a value without reading it back: the count must be the same.
+    /// Writers count decoded value memory directly: the count must match what the readers count.
     #[test]
     fn memory_is_what_the_readers_count() {
         let schema = Schema::from_json(
@@ -550,11 +550,28 @@ mod tests {
             value
         );
         assert_eq!(decode_value_with(&schema, &bytes, &exact).unwrap(), value);
+        assert_eq!(
+            encode_value_checked(&schema, &value, exact.max_payload).unwrap(),
+            bytes
+        );
+        check_value_memory(&schema, &bytes, &exact).unwrap();
+        let budget = Cell::new(exact.max_payload);
+        let too_large = Cell::new(false);
+        assert!(serde_json::to_vec(&Typed::root(&schema, &value, &budget, &too_large)).is_ok());
+        assert!(!too_large.get());
+        assert_eq!(budget.get(), 0);
+
         for result in [
-            decode_json(&schema, json.as_bytes(), &less),
-            decode_value_with(&schema, &bytes, &less),
+            decode_json(&schema, json.as_bytes(), &less).map(|_| ()),
+            decode_value_with(&schema, &bytes, &less).map(|_| ()),
+            encode_value_checked(&schema, &value, less.max_payload).map(|_| ()),
+            check_value_memory(&schema, &bytes, &less),
         ] {
             assert!(matches!(result, Err(Error::PayloadTooLarge { .. })));
         }
+        let budget = Cell::new(less.max_payload);
+        let too_large = Cell::new(false);
+        assert!(serde_json::to_vec(&Typed::root(&schema, &value, &budget, &too_large)).is_err());
+        assert!(too_large.get());
     }
 }

@@ -712,12 +712,18 @@ pub(crate) fn encode_text<T: Serialize>(
         .windows(18)
         .position(|w| w == b"\"0000000000000000\"")
         .expect("serialized TextHeader contains the digest placeholder");
-    let text_str = std::str::from_utf8(&text).map_err(|e| Error::Encode(e.to_string()))?;
-    let hash = match (json, max_depth) {
-        (true, max) if max != usize::MAX => {
-            hash_without_spacing::<true>(text_str, Some(at + 1..at + 17), max)?
+    let hash = if json {
+        let text_str = std::str::from_utf8(&text).map_err(|e| Error::Encode(e.to_string()))?;
+        match max_depth {
+            usize::MAX => {
+                hash_without_spacing::<false>(text_str, Some(at + 1..at + 17), usize::MAX)?
+            }
+            max => hash_without_spacing::<true>(text_str, Some(at + 1..at + 17), max)?,
         }
-        _ => hash_without_spacing::<false>(text_str, Some(at + 1..at + 17), usize::MAX)?,
+    } else {
+        // RON must round-trip through `canonical` just as `open_text` checks it on read.
+        let (_, hash) = canonical(format, &text).map_err(|e| Error::Encode(e.to_string()))?;
+        hash
     };
     write_hex_u64(&mut text[at + 1..at + 17], hash);
     compress_owned(header.compression, text, limits.max_payload)
@@ -1002,15 +1008,16 @@ fn hash_without_spacing<const CHECK_DEPTH: bool>(
     let mut i = 0usize;
     let (mut skip_start, skip_end) = skip.map_or((bytes.len(), bytes.len()), |r| (r.start, r.end));
 
+    let is_ascii_ws = |b: u8| b.is_ascii_whitespace() || b == 0x0B;
     while i < bytes.len() {
         let limit = skip_start;
         while i < limit {
             let b = bytes[i];
             if b < 0x80 {
-                if b.is_ascii_whitespace() {
+                if is_ascii_ws(b) {
                     feed(&bytes[run..i]);
                     i += 1;
-                    while i < limit && bytes[i].is_ascii_whitespace() {
+                    while i < limit && is_ascii_ws(bytes[i]) {
                         i += 1;
                     }
                     run = i;

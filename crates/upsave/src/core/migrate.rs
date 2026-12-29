@@ -154,14 +154,8 @@ pub fn encode_dynamic_with(
             let budget = Cell::new(limits.max_payload);
             let too_large = Cell::new(false);
             let typed = Typed::root(schema, value, &budget, &too_large);
-            encode_text(&typed, meta, &header, limits, usize::MAX).map_err(|e| {
-                match too_large.get() {
-                    true => Error::PayloadTooLarge {
-                        limit: limits.max_payload,
-                    },
-                    false => e,
-                }
-            })
+            encode_text(&typed, meta, &header, limits, usize::MAX)
+                .map_err(|e| dynamic_json_error(schema, value, limits, &too_large, e))
         }
         _ => {
             let payload = encode_value_checked(schema, value, limits.max_payload)?;
@@ -187,12 +181,8 @@ pub fn encode_dynamic_encrypted(
             let budget = Cell::new(limits.max_payload);
             let too_large = Cell::new(false);
             let typed = Typed::root(schema, value, &budget, &too_large);
-            let payload = serialize(format, &typed).map_err(|e| match too_large.get() {
-                true => Error::PayloadTooLarge {
-                    limit: limits.max_payload,
-                },
-                false => e,
-            })?;
+            let payload = serialize(format, &typed)
+                .map_err(|e| dynamic_json_error(schema, value, limits, &too_large, e))?;
             encode_payload_encrypted(&payload, meta, &header, keys, limits)
         }
         _ => {
@@ -200,6 +190,26 @@ pub fn encode_dynamic_encrypted(
             encode_payload_encrypted(&payload, meta, &header, keys, limits)
         }
     }
+}
+
+fn dynamic_json_error(
+    schema: &Schema,
+    value: &Value,
+    limits: &Limits,
+    too_large: &Cell<bool>,
+    error: Error,
+) -> Error {
+    if too_large.get() {
+        return Error::PayloadTooLarge {
+            limit: limits.max_payload,
+        };
+    }
+    if matches!(error, Error::Encode(_))
+        && let Err(detailed) = encode_value(schema, value)
+    {
+        return detailed;
+    }
+    error
 }
 
 /// Header and latest schema of `migrations` for a dynamic save in `format`.

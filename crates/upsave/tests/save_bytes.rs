@@ -480,3 +480,53 @@ fn verify_json_rejects_malformed_root_in_spec_order() {
         Err(Error::Decode(_))
     ));
 }
+
+#[cfg(feature = "ron")]
+#[test]
+fn ron_rejects_map_keys_that_cannot_verify_on_read() {
+    #[derive(Serialize, Ord, PartialOrd, Eq, PartialEq)]
+    enum Key {
+        A,
+    }
+    let header = Header {
+        format: Format::Ron,
+        compression: Compression::None,
+        ..Header::default()
+    };
+    let enum_map: BTreeMap<Key, u32> = [(Key::A, 1)].into();
+    let tuple_map: BTreeMap<(i32, i32), u8> = [((1, 2), 3)].into();
+    assert!(matches!(
+        encode_with(&enum_map, &Meta::default(), &header, &Limits::default()),
+        Err(Error::Encode(_))
+    ));
+    assert!(matches!(
+        encode_with(&tuple_map, &Meta::default(), &header, &Limits::default()),
+        Err(Error::Encode(_))
+    ));
+}
+
+#[test]
+fn dynamic_json_errors_keep_full_field_path() {
+    let chain = migrations();
+    let mut bad = dynamic_state();
+    let Value::Struct(ref mut fields) = bad else {
+        panic!();
+    };
+    let Value::List(ref mut items) = *fields.get_mut("items").unwrap() else {
+        panic!();
+    };
+    items[2] = Value::Bool(true);
+    let err = encode_dynamic_with(
+        &bad,
+        &Meta::default(),
+        Format::Json,
+        Compression::None,
+        &chain,
+        &Limits::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, Error::Encode(msg) if msg.contains("items.2")),
+        "{err:?}"
+    );
+}
