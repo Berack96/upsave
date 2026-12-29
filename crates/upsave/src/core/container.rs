@@ -134,16 +134,27 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>> {
 }
 
 /// Reads header and metadata only, without reading the payload. A text file is read whole.
-pub fn read_meta(mut reader: impl Read) -> Result<(Header, Meta)> {
+pub fn read_meta(reader: impl Read) -> Result<(Header, Meta)> {
+    read_meta_with(reader, &Limits::default())
+}
+
+/// `read_meta` with the given limits, which bound a text file.
+pub fn read_meta_with(mut reader: impl Read, limits: &Limits) -> Result<(Header, Meta)> {
     let mut head = Vec::with_capacity(HEADER_LEN);
     (&mut reader)
         .take(HEADER_LEN as u64)
         .read_to_end(&mut head)?;
     if !head.starts_with(&MAGIC) {
+        // Data that does not compress is a little larger once compressed, never twice as large.
+        let limit = limits.max_payload;
+        let most = limit.saturating_mul(2);
         reader
-            .take(DEFAULT_MAX_PAYLOAD as u64)
+            .take((most as u64).saturating_add(1))
             .read_to_end(&mut head)?;
-        let loaded = decode_text::<IgnoredAny>(&head, &Limits::default())?;
+        if head.len() > most {
+            return Err(Error::PayloadTooLarge { limit });
+        }
+        let loaded = decode_text::<IgnoredAny>(&head, limits)?;
         return Ok((loaded.header, loaded.meta));
     }
     let (header, meta_len) = parse_header(&head)?;
@@ -347,14 +358,22 @@ fn seal(header: &Header, meta: &Meta, payload: &[u8], keys: &KeyRing) -> Result<
 /// Checks the integrity of a file without decoding its state; of an encrypted file, only the
 /// header. Returns whether the content was checked too.
 pub fn verify(bytes: &[u8]) -> Result<bool> {
+    verify_with(bytes, &Limits::default())
+}
+
+/// `verify` with the limits the file is loaded with.
+pub fn verify_with(bytes: &[u8], limits: &Limits) -> Result<bool> {
     if bytes.starts_with(&MAGIC) {
         match split(bytes) {
             // Without the key only the header can be checked.
             Err(Error::DecryptFailed) => Ok(false),
-            result => result.map(|_| true),
+            result => {
+                let (header, _, payload) = result?;
+                decompress(header.compression, payload, limits.max_payload).map(|_| true)
+            }
         }
     } else {
-        decode_text::<IgnoredAny>(bytes, &Limits::default()).map(|_| true)
+        decode_text::<IgnoredAny>(bytes, limits).map(|_| true)
     }
 }
 

@@ -13,7 +13,7 @@ use upsave::{
     Compression, Error, Format, KeyRing, Limits, LoadOptions, Meta, MigrateFn, Migration,
     Migrations, Schema, Value, backup_path, decode_dynamic, decode_dynamic_encrypted,
     encode_dynamic_encrypted, encode_dynamic_with, load_dynamic, load_dynamic_encrypted,
-    write_with_backups,
+    write_with_backups_with,
 };
 
 use crate::convert::{to_objects, to_value, to_variant};
@@ -224,7 +224,7 @@ impl Upsave {
             let backups = u32::try_from(self.backups).map_err(|_| {
                 Error::Encode(format!("backups must be 0 or more, not {}", self.backups))
             })?;
-            write_with_backups(globalize(&path), &bytes, backups)?;
+            write_with_backups_with(globalize(&path), &bytes, backups, &limits)?;
             Ok(latest)
         })();
         let mut result = UpsaveResult::new_gd();
@@ -323,9 +323,10 @@ impl Upsave {
     /// Reads only the metadata and the version of a file, without migrating it.
     #[func]
     fn read_meta(&self, path: GString) -> Gd<UpsaveResult> {
-        let read = File::open(globalize(&path))
-            .map_err(Error::from)
-            .and_then(upsave::read_meta);
+        let read = (|| {
+            let limits = self.limits().map_err(Error::Decode)?;
+            upsave::read_meta_with(File::open(globalize(&path))?, &limits)
+        })();
         let mut result = UpsaveResult::new_gd();
         match read {
             Ok((header, meta)) => {
@@ -376,9 +377,10 @@ impl Upsave {
     /// `OK` with a `message` saying that only its header was checked.
     #[func]
     fn verify(&self, path: GString) -> Gd<UpsaveResult> {
-        let checked = std::fs::read(globalize(&path))
-            .map_err(Error::from)
-            .and_then(|bytes| upsave::verify(&bytes));
+        let checked = (|| {
+            let limits = self.limits().map_err(Error::Decode)?;
+            upsave::verify_with(&std::fs::read(globalize(&path))?, &limits)
+        })();
         let mut result = UpsaveResult::new_gd();
         match checked {
             Ok(true) => {}

@@ -13,8 +13,8 @@ mod value;
 
 pub use container::{
     CONTAINER_VERSION, Compression, DEFAULT_MAX_PAYLOAD, Format, HEADER_LEN, Header, Limits,
-    Loaded, MAGIC, Meta, decode, decode_with, encode, encode_with, read_meta, replace_meta,
-    replace_meta_with, verify,
+    Loaded, MAGIC, Meta, decode, decode_with, encode, encode_with, read_meta, read_meta_with,
+    replace_meta, replace_meta_with, verify, verify_with,
 };
 #[cfg(feature = "encrypt")]
 pub use container::{
@@ -25,7 +25,7 @@ pub use diff::{FieldsDiff, SchemaDiff, TypeChange, TypeDiff, VariantsDiff, compa
 pub use error::{Error, Result};
 pub use file::{
     Source, backup_path, load_or_recover, load_or_recover_with, save_meta, save_meta_with,
-    write_atomic, write_with_backups,
+    write_atomic, write_with_backups, write_with_backups_with,
 };
 #[cfg(feature = "encrypt")]
 pub use file::{load_or_recover_encrypted, save_meta_encrypted};

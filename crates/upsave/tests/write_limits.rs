@@ -5,9 +5,10 @@ use std::fs;
 
 use upsave::{
     Compression, Error, Format, Header, Limits, LoadOptions, Meta, Migration, Migrations, Result,
-    Saveable, Schema, Type, TypeDef, Value, decode_dynamic, decode_saveable, decode_with, encode,
-    encode_dynamic, encode_dynamic_with, encode_saveable, encode_saveable_with, encode_with,
-    load_dynamic, migrate_folder, replace_meta_with, save_meta_with, version_backup_path,
+    Saveable, Schema, Type, TypeDef, Value, backup_path, decode_dynamic, decode_saveable,
+    decode_with, encode, encode_dynamic, encode_dynamic_with, encode_saveable,
+    encode_saveable_with, encode_with, load_dynamic, migrate_folder, read_meta_with,
+    replace_meta_with, save_meta_with, verify_with, version_backup_path, write_with_backups_with,
 };
 
 type State = BTreeMap<String, Vec<u32>>;
@@ -340,4 +341,61 @@ fn a_json_list_of_empty_structs_is_written_up_to_the_limit_of_reading() {
         |bytes, max| decode_dynamic(bytes, &migrations, &options(max)),
         write,
     );
+}
+
+#[test]
+fn metadata_and_checks_use_the_given_limits() {
+    for compression in compressions() {
+        let header = Header {
+            format: Format::Json,
+            compression,
+            ..Header::default()
+        };
+        let bytes = encode(&state(), &meta(), &header).unwrap();
+        same_limit(
+            &format!("read_meta {compression:?}"),
+            &bytes,
+            |bytes, max| read_meta_with(bytes, &limits(max)),
+            |max| encode_with(&state(), &meta(), &header, &limits(max)),
+        );
+        for max in [0, 1, 58, 100, bytes.len() / 2] {
+            let result = read_meta_with(bytes.as_slice(), &limits(max));
+            assert!(
+                matches!(result, Err(Error::PayloadTooLarge { limit }) if limit == max),
+                "{compression:?} {max}: {result:?}"
+            );
+        }
+        same_limit(
+            &format!("verify {compression:?}"),
+            &bytes,
+            |bytes, max| verify_with(bytes, &limits(max)),
+            |max| encode_with(&state(), &meta(), &header, &limits(max)),
+        );
+        let header = Header {
+            format: Format::Binary,
+            ..header
+        };
+        same_limit(
+            &format!("verify binary {compression:?}"),
+            &encode(&state(), &meta(), &header).unwrap(),
+            |bytes, max| verify_with(bytes, &limits(max)),
+            |max| encode_with(&state(), &meta(), &header, &limits(max)),
+        );
+    }
+}
+
+#[test]
+fn a_file_over_the_limit_is_kept_as_a_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("slot1.sav");
+    let header = Header {
+        format: Format::Json,
+        ..Header::default()
+    };
+    let bytes = encode(&state(), &meta(), &header).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let small = encode(&State::new(), &meta(), &header).unwrap();
+    write_with_backups_with(&path, &small, 1, &limits(2000)).unwrap();
+    assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), bytes);
+    assert_eq!(fs::read(&path).unwrap(), small);
 }

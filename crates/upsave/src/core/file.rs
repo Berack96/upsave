@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::de::DeserializeOwned;
 
-use super::container::verify;
+use super::container::verify_with;
 use crate::{Error, Limits, Loaded, Meta, Result, decode_with, replace_meta_with};
 
 /// Which file `load_or_recover` loaded.
@@ -31,13 +31,30 @@ pub fn backup_path(path: impl AsRef<Path>, n: u32) -> PathBuf {
 
 /// Rotates up to `backups` backups of `path`, then writes `bytes` atomically.
 pub fn write_with_backups(path: impl AsRef<Path>, bytes: &[u8], backups: u32) -> Result<()> {
+    write_with_backups_with(path, bytes, backups, &Limits::default())
+}
+
+/// `write_with_backups` with the limits the files are loaded with.
+pub fn write_with_backups_with(
+    path: impl AsRef<Path>,
+    bytes: &[u8],
+    backups: u32,
+    limits: &Limits,
+) -> Result<()> {
     let path = path.as_ref();
     let current = match fs::read(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         result => Some(result?),
     };
-    // A corrupted file is not a backup: rotating it would push out the good ones.
-    if let Some(current) = current.filter(|c| backups > 0 && verify(c).is_ok()) {
+    // A corrupted file is not a backup: rotating it would push out the good ones. One over the
+    // limits is not known to be corrupted.
+    let is_backup = |c: &Vec<u8>| {
+        matches!(
+            verify_with(c, limits),
+            Ok(_) | Err(Error::PayloadTooLarge { .. })
+        )
+    };
+    if let Some(current) = current.filter(|c| backups > 0 && is_backup(c)) {
         for n in (1..backups).rev() {
             match fs::rename(backup_path(path, n), backup_path(path, n + 1)) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}

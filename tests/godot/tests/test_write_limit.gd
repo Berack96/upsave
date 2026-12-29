@@ -116,5 +116,18 @@ func test_a_migrated_file_over_the_limit_is_not_written() -> void:
 	done()
 
 
+func test_read_meta_and_verify_use_max_payload() -> void:
+	var upsave := chain.kit()
+	upsave.format = Upsave.FORMAT_JSON
+	upsave.save(path(), chain.player(), {})
+	var size := smallest_limit(upsave)
+	check_eq(upsave.verify(path()).error, Upsave.OK, "verify")
+	check_eq(upsave.read_meta(path()).error, Upsave.OK, "read_meta")
+	upsave.max_payload = size / 10
+	check_eq(upsave.read_meta(path()).error, Upsave.ERR_PAYLOAD_TOO_LARGE, "read_meta over the limit")
+	check_eq(upsave.verify(path()).error, Upsave.ERR_PAYLOAD_TOO_LARGE, "verify over the limit")
+	done()
+
+
 func clean_backup() -> void:
 	DirAccess.remove_absolute(path() + ".v1.bak")

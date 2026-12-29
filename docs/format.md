@@ -104,7 +104,7 @@ text gives the format: `{` JSON, `(` RON, `[` TOML.
 | `schema_hash` is 32 hex digits | `HeaderCorrupted` |
 | Metadata and state decode as the expected types | `Decode` |
 
-`read_meta` reads a text file whole. The migrations (`decode_dynamic`, `load_dynamic`) work on the
+`read_meta` reads a text file whole, up to `Limits::max_payload`. The migrations (`decode_dynamic`, `load_dynamic`) work on the
 formats binary and JSON, in the container or as a text document; the others give
 `UnsupportedContainer`.
 
