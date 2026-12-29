@@ -98,3 +98,15 @@ func test_delete_removes_the_slot_and_its_backups() -> void:
 	s.delete("one.sav")
 	check_eq(Array(DirAccess.get_files_at(s.folder)), ["one.extra.sav"], "a slot named like a file")
 	done()
+
+
+func test_delete_removes_backup_staging_files() -> void:
+	var s := slots()
+	s.save("one", player(1), {})
+	for suffix in [".tmp", ".bak1.tmp", ".bak2.tmp", ".key1.bak.tmp", ".large.bak.tmp"]:
+		var f := FileAccess.open(s.path("one") + suffix, FileAccess.WRITE)
+		f.store_string("staging")
+		f.close()
+	s.delete("one")
+	check_eq(Array(DirAccess.get_files_at(s.folder)), [], "all staging files removed")
+	done()

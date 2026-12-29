@@ -104,6 +104,35 @@ fn failed_backup_write_preserves_the_main_save_and_previous_backup() {
 }
 
 #[test]
+fn failed_new_save_write_preserves_main_and_all_backups_byte_identical() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = slot(&dir);
+    for n in 1..=4 {
+        write_with_backups(&path, &save_file(n), 3).unwrap();
+    }
+    let before = [
+        fs::read(&path).unwrap(),
+        fs::read(backup_path(&path, 1)).unwrap(),
+        fs::read(backup_path(&path, 2)).unwrap(),
+        fs::read(backup_path(&path, 3)).unwrap(),
+    ];
+    // Block staging the new main temporary file.
+    fs::create_dir(dir.path().join("slot1.sav.tmp")).unwrap();
+
+    for n in 5..=8 {
+        assert!(matches!(
+            write_with_backups(&path, &save_file(n), 3),
+            Err(Error::Io(_))
+        ));
+    }
+
+    assert_eq!(fs::read(&path).unwrap(), before[0]);
+    assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), before[1]);
+    assert_eq!(fs::read(backup_path(&path, 2)).unwrap(), before[2]);
+    assert_eq!(fs::read(backup_path(&path, 3)).unwrap(), before[3]);
+}
+
+#[test]
 fn first_write_makes_no_backup() {
     let dir = tempfile::tempdir().unwrap();
     let path = slot(&dir);
