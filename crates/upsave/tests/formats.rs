@@ -247,6 +247,24 @@ fn value_the_format_cannot_hold_gives_encode_error() {
     assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
 }
 
+/// `data = 5` would come before the tables that tell a TOML save.
+#[cfg(feature = "toml")]
+#[test]
+fn toml_with_a_root_other_than_a_table_is_not_written() {
+    let header = header(Format::Toml, Compression::None);
+    for result in [
+        encode(&5, &meta(), &header),
+        encode(&vec![1, 2], &meta(), &header),
+        encode(&Pet::None, &meta(), &header),
+        encode(&None::<State>, &meta(), &header),
+    ] {
+        assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
+    }
+    let tables = vec![state(), state()];
+    let bytes = encode(&tables, &meta(), &header).unwrap();
+    assert_eq!(decode::<Vec<State>>(&bytes).unwrap().value, tables);
+}
+
 #[test]
 fn text_with_another_version_or_format_is_unsupported() {
     let text = without_spacing(&String::from_utf8(json(Compression::None)).unwrap());

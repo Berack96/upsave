@@ -372,6 +372,7 @@ pub fn migrate_folder(
     migrate_folder_with(
         dir.as_ref(),
         migrations.latest(),
+        &options.limits,
         |path, bytes| match dry_run {
             true => {
                 let loaded = decode_dynamic(bytes, migrations, options)?;
@@ -402,6 +403,7 @@ pub fn migrate_folder_encrypted(
     migrate_folder_with(
         dir.as_ref(),
         migrations.latest(),
+        &options.limits,
         |path, bytes| match dry_run {
             true => {
                 let loaded = decode_dynamic_encrypted(bytes, migrations, options, keys)?;
@@ -418,6 +420,7 @@ pub fn migrate_folder_encrypted(
 fn migrate_folder_with(
     dir: &Path,
     latest: u16,
+    limits: &Limits,
     load: impl Fn(&Path, &[u8]) -> Result<Loaded<Value>>,
 ) -> Result<FolderReport> {
     let mut paths = Vec::new();
@@ -439,7 +442,7 @@ fn migrate_folder_with(
     };
     for path in paths {
         let bytes = match fs::read(&path) {
-            Ok(bytes) if !is_save(&bytes) => continue,
+            Ok(bytes) if !is_save(&bytes, limits) => continue,
             Ok(bytes) => bytes,
             Err(e) => {
                 report.failed.push((path, e.into()));

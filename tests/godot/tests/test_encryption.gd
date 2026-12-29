@@ -218,6 +218,11 @@ func test_invalid_keys_are_errors() -> void:
 		check_eq(upsave.load(path(), {}).error, Upsave.ERR_DECODE, "load")
 		check_eq(upsave.save_meta(path(), {}).error, Upsave.ERR_ENCODE, "save_meta")
 	check_eq(FileAccess.get_file_as_bytes(path()), before, "file untouched")
+	var inverted := kit({}, 1)
+	inverted.keys = {key(1): 1}
+	var message := inverted.save(path(), chain.player(), {}).message
+	check(message.contains("keys: an id"), "the message names the setting: %s" % message)
+	check(not message.contains(str(key(1)[0])), "the key is not printed: %s" % message)
 	done()
 
 
