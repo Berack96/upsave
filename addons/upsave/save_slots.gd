@@ -55,7 +55,7 @@ func load(slot: String, options: Dictionary = {}) -> UpsaveResult:
 ## Deletes the file of `slot` and its backups.
 func delete(slot: String) -> void:
 	var own := RegEx.create_from_string(
-		"^%s(\\.bak\\d+|\\.v\\d+\\.bak|\\.tmp)?$" % _escape(path(slot).get_file())
+		"^%s(\\.bak\\d+|\\.v\\d+\\.bak|\\.(key\\d+|large)\\.bak2?|\\.tmp)?$" % _escape(path(slot).get_file())
 	)
 	for file in DirAccess.get_files_at(folder):
 		if own.search(file) != null:

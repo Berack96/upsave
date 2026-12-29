@@ -14,6 +14,7 @@ use chacha20poly1305::aead::{Aead, Generate, Payload};
 #[cfg(feature = "encrypt")]
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
 
+use super::canonical::canonical_json;
 use crate::{Error, Result};
 
 pub const MAGIC: [u8; 4] = *b"UPSV";
@@ -75,18 +76,30 @@ pub struct Loaded<T> {
     pub value: T,
 }
 
-/// Serializes, compresses and wraps `value` in a container, or in a text document.
+/// Serializes, compresses and wraps `value` in a container, or in a text document. Data over the
+/// default limits gives `PayloadTooLarge`: it would not load.
 pub fn encode<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<Vec<u8>> {
+    encode_with(value, meta, header, &Limits::default())
+}
+
+/// `encode` with the limits `decode_with` will read the file with.
+pub fn encode_with<T: Serialize>(
+    value: &T,
+    meta: &Meta,
+    header: &Header,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
     if header.format.is_text() {
-        return encode_text(value, meta, header);
+        return encode_text(value, meta, header, limits);
     }
-    encode_payload(&serialize(header.format, value)?, meta, header)
+    encode_payload(&serialize(header.format, value)?, meta, header, limits)
 }
 
 /// Default of `Limits::max_payload`: 256 MiB.
 pub const DEFAULT_MAX_PAYLOAD: usize = 256 * 1024 * 1024;
 
-/// Bounds that protect decoding from crafted files.
+/// Bounds that protect decoding from crafted files; encoding respects them too, so that what is
+/// saved loads with the same limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Largest uncompressed payload accepted, in bytes: the memory the loaded data may take.
@@ -122,16 +135,27 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<Loaded<T>> {
 }
 
 /// Reads header and metadata only, without reading the payload. A text file is read whole.
-pub fn read_meta(mut reader: impl Read) -> Result<(Header, Meta)> {
+pub fn read_meta(reader: impl Read) -> Result<(Header, Meta)> {
+    read_meta_with(reader, &Limits::default())
+}
+
+/// `read_meta` with the given limits, which bound a text file.
+pub fn read_meta_with(mut reader: impl Read, limits: &Limits) -> Result<(Header, Meta)> {
     let mut head = Vec::with_capacity(HEADER_LEN);
     (&mut reader)
         .take(HEADER_LEN as u64)
         .read_to_end(&mut head)?;
     if !head.starts_with(&MAGIC) {
+        // Data that does not compress is a little larger once compressed, never twice as large.
+        let limit = limits.max_payload;
+        let most = limit.saturating_mul(2);
         reader
-            .take(DEFAULT_MAX_PAYLOAD as u64)
+            .take((most as u64).saturating_add(1))
             .read_to_end(&mut head)?;
-        let loaded = decode_text::<IgnoredAny>(&head, &Limits::default())?;
+        if head.len() > most {
+            return Err(Error::PayloadTooLarge { limit });
+        }
+        let loaded = decode_text::<IgnoredAny>(&head, limits)?;
         return Ok((loaded.header, loaded.meta));
     }
     let (header, meta_len) = parse_header(&head)?;
@@ -147,31 +171,37 @@ pub fn read_meta(mut reader: impl Read) -> Result<(Header, Meta)> {
 /// Returns the container with `meta` in place of its metadata and the same payload bytes; a text
 /// file keeps the same data.
 pub fn replace_meta(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
+    replace_meta_with(bytes, meta, &Limits::default())
+}
+
+/// `replace_meta` with the limits the file is loaded with: in a text file they bound the metadata
+/// too.
+pub fn replace_meta_with(bytes: &[u8], meta: &Meta, limits: &Limits) -> Result<Vec<u8>> {
     if !bytes.starts_with(&MAGIC) {
-        return replace_meta_text(bytes, meta);
+        return replace_meta_text(bytes, meta, limits);
     }
     let (header, _, payload) = split(bytes)?;
+    decompress(header.compression, payload, limits.max_payload)?;
     assemble(&header, meta, payload)
 }
 
 /// `replace_meta` on a text file: the data is read without its type and written back as it is.
-fn replace_meta_text(bytes: &[u8], meta: &Meta) -> Result<Vec<u8>> {
-    let limits = Limits::default();
-    let header = decode_text::<IgnoredAny>(bytes, &limits)?.header;
+fn replace_meta_text(bytes: &[u8], meta: &Meta, limits: &Limits) -> Result<Vec<u8>> {
+    let header = decode_text::<IgnoredAny>(bytes, limits)?.header;
     match header.format {
         #[cfg(feature = "ron")]
         Format::Ron => {
-            let data = decode_text::<Box<ron::value::RawValue>>(bytes, &limits)?.value;
-            encode_text(&data, meta, &header)
+            let data = decode_text::<Box<ron::value::RawValue>>(bytes, limits)?.value;
+            encode_text(&data, meta, &header, limits)
         }
         #[cfg(feature = "toml")]
         Format::Toml => {
-            let data = decode_text::<toml::Value>(bytes, &limits)?.value;
-            encode_text(&data, meta, &header)
+            let data = decode_text::<toml::Value>(bytes, limits)?.value;
+            encode_text(&data, meta, &header, limits)
         }
         _ => {
-            let data = decode_text::<Box<serde_json::value::RawValue>>(bytes, &limits)?.value;
-            encode_text(&data, meta, &header)
+            let data = decode_text::<Box<serde_json::value::RawValue>>(bytes, limits)?.value;
+            encode_text(&data, meta, &header, limits)
         }
     }
 }
@@ -217,7 +247,20 @@ pub fn encode_encrypted<T: Serialize>(
     header: &Header,
     keys: &KeyRing,
 ) -> Result<Vec<u8>> {
-    encode_payload_encrypted(&serialize(header.format, value)?, meta, header, keys)
+    encode_encrypted_with(value, meta, header, keys, &Limits::default())
+}
+
+/// `encode_encrypted` with the limits `decode_encrypted` will read the file with.
+#[cfg(feature = "encrypt")]
+pub fn encode_encrypted_with<T: Serialize>(
+    value: &T,
+    meta: &Meta,
+    header: &Header,
+    keys: &KeyRing,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    let payload = serialize(header.format, value)?;
+    encode_payload_encrypted(&payload, meta, header, keys, limits)
 }
 
 /// `decode_with` that also reads the files encrypted with one of `keys`.
@@ -242,12 +285,18 @@ pub fn decode_encrypted<T: DeserializeOwned>(
 /// `replace_meta` on a container encrypted with one of `keys`: the payload is encrypted again,
 /// by the current key. A container not encrypted gives `DecryptFailed`.
 #[cfg(feature = "encrypt")]
-pub fn replace_meta_encrypted(bytes: &[u8], meta: &Meta, keys: &KeyRing) -> Result<Vec<u8>> {
+pub fn replace_meta_encrypted(
+    bytes: &[u8],
+    meta: &Meta,
+    keys: &KeyRing,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
     parse_header(bytes)?;
     if bytes[5] & FLAG_ENCRYPTED == 0 {
         return Err(Error::DecryptFailed);
     }
     let (header, _, payload) = open(bytes, keys)?;
+    decompress(header.compression, &payload, limits.max_payload)?;
     seal(&header, meta, &payload, keys)
 }
 
@@ -310,20 +359,57 @@ fn seal(header: &Header, meta: &Meta, payload: &[u8], keys: &KeyRing) -> Result<
 /// Checks the integrity of a file without decoding its state; of an encrypted file, only the
 /// header. Returns whether the content was checked too.
 pub fn verify(bytes: &[u8]) -> Result<bool> {
+    verify_with(bytes, &Limits::default())
+}
+
+/// `verify` with the limits the file is loaded with.
+pub fn verify_with(bytes: &[u8], limits: &Limits) -> Result<bool> {
     if bytes.starts_with(&MAGIC) {
         match split(bytes) {
             // Without the key only the header can be checked.
             Err(Error::DecryptFailed) => Ok(false),
-            result => result.map(|_| true),
+            result => {
+                let (header, _, payload) = result?;
+                decompress(header.compression, payload, limits.max_payload).map(|_| true)
+            }
         }
     } else {
-        decode_text::<IgnoredAny>(bytes, &Limits::default()).map(|_| true)
+        decode_text::<IgnoredAny>(bytes, limits).map(|_| true)
+    }
+}
+
+/// Whether `bytes` are a container with an encrypted payload.
+pub(crate) fn is_encrypted(bytes: &[u8]) -> bool {
+    bytes.starts_with(&MAGIC)
+        && bytes
+            .get(5)
+            .is_some_and(|flags| flags & FLAG_ENCRYPTED != 0)
+}
+
+/// `verify_with` that decrypts the encrypted files with `keys`; `false` if none of them does.
+#[cfg(feature = "encrypt")]
+pub(crate) fn verify_encrypted(bytes: &[u8], keys: &KeyRing, limits: &Limits) -> Result<bool> {
+    if !is_encrypted(bytes) {
+        return verify_with(bytes, limits);
+    }
+    match open(bytes, keys) {
+        Err(Error::DecryptFailed) => Ok(false),
+        result => {
+            let (header, _, payload) = result?;
+            decompress(header.compression, &payload, limits.max_payload).map(|_| true)
+        }
     }
 }
 
 /// Compresses an already serialized payload and wraps it in a container.
-pub(crate) fn encode_payload(payload: &[u8], meta: &Meta, header: &Header) -> Result<Vec<u8>> {
-    assemble(header, meta, &compress(header.compression, payload)?)
+pub(crate) fn encode_payload(
+    payload: &[u8],
+    meta: &Meta,
+    header: &Header,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    let payload = compress(header.compression, payload, limits.max_payload)?;
+    assemble(header, meta, &payload)
 }
 
 /// Verifies a file and returns its header, metadata and decompressed payload: of a JSON
@@ -343,8 +429,10 @@ pub(crate) fn encode_payload_encrypted(
     meta: &Meta,
     header: &Header,
     keys: &KeyRing,
+    limits: &Limits,
 ) -> Result<Vec<u8>> {
-    seal(header, meta, &compress(header.compression, payload)?, keys)
+    let payload = compress(header.compression, payload, limits.max_payload)?;
+    seal(header, meta, &payload, keys)
 }
 
 /// `decode_payload` that also reads the containers encrypted with one of `keys`.
@@ -495,7 +583,12 @@ struct Document<T> {
     data: T,
 }
 
-fn encode_text<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<Vec<u8>> {
+fn encode_text<T: Serialize>(
+    value: &T,
+    meta: &Meta,
+    header: &Header,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
     let mut doc = Document {
         upsave: TextHeader {
             container_version: CONTAINER_VERSION,
@@ -514,7 +607,8 @@ fn encode_text<T: Serialize>(value: &T, meta: &Meta, header: &Header) -> Result<
     let (_, canonical) = canonical(header.format, &serialize(header.format, &doc)?)
         .map_err(|e| Error::Encode(e.to_string()))?;
     doc.upsave.digest = format!("{:016x}", xxh3_64(&canonical));
-    compress(header.compression, &serialize(header.format, &doc)?)
+    let text = serialize(header.format, &doc)?;
+    compress(header.compression, &text, limits.max_payload)
 }
 
 /// Decompresses a text file if needed, verifies its digest and decodes it.
@@ -576,6 +670,15 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
 /// digest, which the digest covers: compact JSON with sorted keys, or for RON the text without
 /// spacing.
 fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
+    if format == Format::Json {
+        #[derive(Deserialize)]
+        struct Head {
+            upsave: TextHeader,
+        }
+        let canonical = canonical_json(text).map_err(|_| Error::DigestMismatch)?;
+        let head: Head = serde_json::from_slice(text).map_err(|_| Error::WrongMagic)?;
+        return Ok((head.upsave, canonical));
+    }
     let doc: Result<serde_json::Value> = match format {
         #[cfg(feature = "ron")]
         Format::Ron => deserialize::<ron::Value>(format, text)
@@ -739,7 +842,11 @@ fn decode_meta(bytes: &[u8]) -> Result<Meta> {
     postcard::from_bytes(bytes).map_err(|e| Error::Decode(e.to_string()))
 }
 
-fn compress(compression: Compression, payload: &[u8]) -> Result<Vec<u8>> {
+/// Rejects the payloads `decompress` would reject with the same `limit`.
+fn compress(compression: Compression, payload: &[u8], limit: usize) -> Result<Vec<u8>> {
+    if payload.len() > limit {
+        return Err(Error::PayloadTooLarge { limit });
+    }
     match compression {
         Compression::None => Ok(payload.to_vec()),
         Compression::Fast => {

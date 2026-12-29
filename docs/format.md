@@ -42,6 +42,14 @@ new `container_version`.
 
 For the same input the bytes are the same.
 
+Writing applies `Limits::max_payload` as reading does, so what is saved loads with the same limits:
+data over it gives `PayloadTooLarge` and nothing is written. The limit counts the uncompressed
+payload, or the whole text of a text document, and with a schema (`encode_saveable`,
+`encode_dynamic`, `load_dynamic` with `rewrite`, `migrate_folder`) also the memory of the decoded
+values. The functions without a `limits` argument use the default one. `replace_meta` and `save_meta`
+have no schema, so they check only the size: they can rewrite the metadata of a file whose values
+take too much memory to load.
+
 ## Encryption
 
 With the `encrypt` cargo feature, `encode_encrypted` encrypts the compressed payload with
@@ -98,7 +106,7 @@ text gives the format: `{` JSON, `(` RON, `[` TOML.
 | `schema_hash` is 32 hex digits | `HeaderCorrupted` |
 | Metadata and state decode as the expected types | `Decode` |
 
-`read_meta` reads a text file whole. The migrations (`decode_dynamic`, `load_dynamic`) work on the
+`read_meta` reads a text file whole, up to `Limits::max_payload`. The migrations (`decode_dynamic`, `load_dynamic`) work on the
 formats binary and JSON, in the container or as a text document; the others give
 `UnsupportedContainer`.
 
@@ -195,8 +203,15 @@ file they write is encrypted by the current key. The backup stays as the origina
   onto the file. Two writes to the same file must not run at the same time: they share `<name>.tmp`.
 - With backups enabled, before each write the previous file is copied to `<name>.bak1`, and the
   older ones move to `<name>.bak2` … `<name>.bakN`; the oldest is dropped. A previous file that
-  fails the checks is not kept as a backup; of an encrypted file, without the key, only the header
-  is checked.
+  fails the checks is not kept as a backup.
+- An encrypted previous file is checked by decrypting it (`write_with_backups_encrypted`, `save` in
+  Godot). If no key of the ring decrypts it, it can be damaged or only need another key: it is
+  copied to `<name>.key<id>.bak`, with the `key_id` it has, and the backups do not move. `write_with_backups` has no keys: it checks only the header of an encrypted
+  file, and rotates it if the new file is encrypted too.
+- A previous file over `Limits::max_payload` can be damaged too: it is copied to `<name>.large.bak`
+  and the backups do not move.
+- If `<name>.key<id>.bak` or `<name>.large.bak` already holds another file, it stays, and the new
+  copy goes to `….bak2`, replacing an earlier one.
 - If the file is missing or does not load, `load_or_recover` tries `<name>.bak1` … `<name>.bakN`
   in order and returns the first one that loads; `load_or_recover_encrypted` does the same with a
   key ring, for encrypted files. In Godot, a file encrypted with a key that is not in `keys` is not

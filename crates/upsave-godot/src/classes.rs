@@ -13,7 +13,7 @@ use upsave::{
     Compression, Error, Format, KeyRing, Limits, LoadOptions, Meta, MigrateFn, Migration,
     Migrations, Schema, Value, backup_path, decode_dynamic, decode_dynamic_encrypted,
     encode_dynamic_encrypted, encode_dynamic_with, load_dynamic, load_dynamic_encrypted,
-    write_with_backups,
+    write_with_backups_encrypted, write_with_backups_with,
 };
 
 use crate::convert::{to_objects, to_value, to_variant};
@@ -101,10 +101,13 @@ pub struct Upsave {
     /// One of the `COMPRESSION_*` constants.
     #[var]
     compression: i64,
-    /// Previous versions of a file kept as `<path>.bak1` … `<path>.bakN`.
+    /// Previous versions of a file kept as `<path>.bak1` … `<path>.bakN`. One that cannot be checked
+    /// is kept apart: `<path>.key<id>.bak` if no key of `keys` decrypts it, `<path>.large.bak` if it
+    /// is over `max_payload`.
     #[var]
     backups: i64,
-    /// Largest uncompressed payload, in bytes: the memory the loaded data may take.
+    /// Largest uncompressed payload, in bytes: the memory the loaded data may take. Data over it is
+    /// neither loaded nor saved.
     #[var]
     max_payload: i64,
     /// Encryption keys: id (`0`-`255`) to 32 bytes. If empty, files are saved in clear; otherwise
@@ -207,16 +210,28 @@ impl Upsave {
                 other => return Err(Error::Encode(format!("unknown compression {other}"))),
             };
             let meta = meta_from(&meta);
-            let bytes = match self.key_ring().map_err(Error::Encode)? {
-                Some(keys) => {
-                    encode_dynamic_encrypted(&value, &meta, format, compression, &chain, &keys)?
-                }
-                None => encode_dynamic_with(&value, &meta, format, compression, &chain)?,
+            let limits = self.limits().map_err(Error::Encode)?;
+            let keys = self.key_ring().map_err(Error::Encode)?;
+            let bytes = match &keys {
+                Some(keys) => encode_dynamic_encrypted(
+                    &value,
+                    &meta,
+                    format,
+                    compression,
+                    &chain,
+                    keys,
+                    &limits,
+                )?,
+                None => encode_dynamic_with(&value, &meta, format, compression, &chain, &limits)?,
             };
             let backups = u32::try_from(self.backups).map_err(|_| {
                 Error::Encode(format!("backups must be 0 or more, not {}", self.backups))
             })?;
-            write_with_backups(globalize(&path), &bytes, backups)?;
+            let path = globalize(&path);
+            match &keys {
+                Some(keys) => write_with_backups_encrypted(path, &bytes, backups, keys, &limits)?,
+                None => write_with_backups_with(path, &bytes, backups, &limits)?,
+            }
             Ok(latest)
         })();
         let mut result = UpsaveResult::new_gd();
@@ -315,9 +330,10 @@ impl Upsave {
     /// Reads only the metadata and the version of a file, without migrating it.
     #[func]
     fn read_meta(&self, path: GString) -> Gd<UpsaveResult> {
-        let read = File::open(globalize(&path))
-            .map_err(Error::from)
-            .and_then(upsave::read_meta);
+        let read = (|| {
+            let limits = self.limits().map_err(Error::Decode)?;
+            upsave::read_meta_with(File::open(globalize(&path))?, &limits)
+        })();
         let mut result = UpsaveResult::new_gd();
         match read {
             Ok((header, meta)) => {
@@ -347,12 +363,13 @@ impl Upsave {
         let saved = (|| {
             let (path, meta) = (globalize(&path), meta_from(&meta));
             let keys = self.key_ring().map_err(Error::Encode)?;
+            let limits = self.limits().map_err(Error::Encode)?;
             let bytes = std::fs::read(&path)?;
             let bytes = match keys {
                 Some(keys) if upsave::key_id(&bytes).is_some() => {
-                    upsave::replace_meta_encrypted(&bytes, &meta, &keys)?
+                    upsave::replace_meta_encrypted(&bytes, &meta, &keys, &limits)?
                 }
-                _ => upsave::replace_meta(&bytes, &meta)?,
+                _ => upsave::replace_meta_with(&bytes, &meta, &limits)?,
             };
             upsave::write_atomic(path, &bytes)
         })();
@@ -367,9 +384,10 @@ impl Upsave {
     /// `OK` with a `message` saying that only its header was checked.
     #[func]
     fn verify(&self, path: GString) -> Gd<UpsaveResult> {
-        let checked = std::fs::read(globalize(&path))
-            .map_err(Error::from)
-            .and_then(|bytes| upsave::verify(&bytes));
+        let checked = (|| {
+            let limits = self.limits().map_err(Error::Decode)?;
+            upsave::verify_with(&std::fs::read(globalize(&path))?, &limits)
+        })();
         let mut result = UpsaveResult::new_gd();
         match checked {
             Ok(true) => {}
@@ -492,15 +510,14 @@ impl Upsave {
         Ok(LoadOptions {
             allow_destructive: flag("allow_destructive"),
             rewrite: flag("rewrite"),
-            limits: Limits {
-                max_payload: usize::try_from(self.max_payload).map_err(|_| {
-                    Error::Decode(format!(
-                        "max_payload must be 0 or more, not {}",
-                        self.max_payload
-                    ))
-                })?,
-            },
+            limits: self.limits().map_err(Error::Decode)?,
         })
+    }
+
+    fn limits(&self) -> Result<Limits, String> {
+        let max_payload = usize::try_from(self.max_payload)
+            .map_err(|_| format!("max_payload must be 0 or more, not {}", self.max_payload))?;
+        Ok(Limits { max_payload })
     }
 
     /// The chain of `migrations`, with each GDScript `migrate` as a step.

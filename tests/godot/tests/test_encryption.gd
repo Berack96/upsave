@@ -219,3 +219,44 @@ func test_invalid_keys_are_errors() -> void:
 		check_eq(upsave.save_meta(path(), {}).error, Upsave.ERR_ENCODE, "save_meta")
 	check_eq(FileAccess.get_file_as_bytes(path()), before, "file untouched")
 	done()
+
+
+func test_a_save_after_a_recovery_keeps_the_good_backup() -> void:
+	for format in [Upsave.FORMAT_BINARY, Upsave.FORMAT_JSON]:
+		var upsave := kit({1: key(1)}, 1)
+		upsave.format = format
+		upsave.backups = 1
+		save(upsave, 1)
+		save(upsave, 2)
+		var bytes := FileAccess.get_file_as_bytes(path())
+		var file := FileAccess.open(path(), FileAccess.WRITE)
+		file.store_buffer(bytes.slice(0, bytes.size() - 3))
+		file.close()
+		check_hp(upsave.load_or_recover(path(), {}), 1, "recovered")
+		save(upsave, 3)
+		check_hp(upsave.load(path(), {}), 3, "the new save")
+		check_hp(upsave.load(path() + ".bak1", {}), 1, "the good backup")
+		save(upsave, 4)
+		check_hp(upsave.load(path() + ".bak1", {}), 3, "rotated again")
+	done()
+
+
+func test_a_save_over_a_file_of_a_missing_key_keeps_it_apart() -> void:
+	for other: Upsave in [kit({2: key(2)}, 2), chain.kit()]:
+		var slots := SaveSlots.new(dir.path_join("slots"), kit({1: key(1)}, 1))
+		slots.upsave.backups = 1
+		var file := slots.path("one")
+		for hp in [1, 2]:
+			var data := chain.player()
+			data.hp = hp
+			slots.save("one", data)
+		var old := FileAccess.get_file_as_bytes(file)
+		other.backups = 1
+		check_eq(other.save(file, chain.player(), {}).error, Upsave.OK, "save")
+		check_hp(other.load(file, {}), 42, "the new save")
+		check_eq(FileAccess.get_file_as_bytes(file + ".key1.bak"), old, "the file kept apart")
+		check_hp(slots.upsave.load(file + ".bak1", {}), 1, "the good backup")
+		check_eq(slots.list().size(), 1, "one slot")
+		slots.delete("one")
+		check_eq(DirAccess.get_files_at(slots.folder).size(), 0, "deleted with its slot")
+	done()

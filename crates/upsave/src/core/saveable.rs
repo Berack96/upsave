@@ -6,9 +6,10 @@ use std::path::Path;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::container::encode_payload;
 use crate::{
-    Compression, Error, Format, Header, LoadOptions, Loaded, Meta, Migrations, Result, Schema,
-    Type, TypeDef, Value, decode_dynamic, encode, encode_value, load_dynamic,
+    Compression, Error, Format, Header, Limits, LoadOptions, Loaded, Meta, Migrations, Result,
+    Schema, Type, TypeDef, Value, decode_dynamic, decode_value_with, encode_value, load_dynamic,
 };
 
 /// A Rust type that describes its schema: implemented by `#[derive(Saveable)]` for structs and
@@ -103,6 +104,17 @@ pub fn encode_saveable<T: Saveable + Serialize>(
     compression: Compression,
     migrations: &Migrations,
 ) -> Result<Vec<u8>> {
+    encode_saveable_with(value, meta, compression, migrations, &Limits::default())
+}
+
+/// `encode_saveable` with the limits `decode_saveable` will read the file with.
+pub fn encode_saveable_with<T: Saveable + Serialize>(
+    value: &T,
+    meta: &Meta,
+    compression: Compression,
+    migrations: &Migrations,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
     let schema = registered::<T>(migrations)?;
     let header = Header {
         format: Format::Binary,
@@ -110,7 +122,10 @@ pub fn encode_saveable<T: Saveable + Serialize>(
         schema_version: migrations.latest(),
         schema_hash: schema.hash(),
     };
-    encode(value, meta, &header)
+    let payload = postcard::to_stdvec(value).map_err(|e| Error::Encode(e.to_string()))?;
+    // Loading goes through `Value`, whose memory counts against the limits too.
+    decode_value_with(schema, &payload, limits)?;
+    encode_payload(&payload, meta, &header, limits)
 }
 
 /// `decode_dynamic` into `T`, which must have the schema of the latest version of `migrations`.
