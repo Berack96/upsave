@@ -91,7 +91,7 @@ var result := kit.load("user://slot1.sav", {})  # ERR_DECRYPT_FAILED if the key 
 - Generate a key once with `Crypto.new().generate_random_bytes(32).hex_encode()` and turn it back into bytes with `hex_decode()`.
 - To change the key, add the new one and point `key_id` to it: files of the old keys still load, and the next save uses the new one.
 - Files saved in clear still load with `keys` set. A file in clear can therefore replace an encrypted one unnoticed.
-- `load`, `load_or_recover`, `save_meta`, `migrate_folder` and `SaveSlots` use the same keys. `read_meta` needs none: the metadata is always readable by anyone, and is authenticated only when the file is loaded.
+- `load`, `load_or_recover`, `save_meta`, `migrate_folder` and `SaveSlots` use the same keys. `read_meta` needs none: the metadata is always readable by anyone, and `read_meta` does not authenticate it; loading or updating an encrypted file does.
 
 **The key ships inside the game, so an expert can extract it** and then read or forge the saves. Encryption stops casual editing, not a determined player: do not rely on it to protect secrets or to prevent cheating.
 

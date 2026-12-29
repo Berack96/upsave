@@ -268,10 +268,12 @@ impl Upsave {
             Self::ERR_DIGEST_MISMATCH,
         ];
         // With its key at hand, a file that does not decrypt is damaged.
-        let key_id = std::fs::read(globalize(&path))
-            .ok()
-            .and_then(|bytes| upsave::key_id(&bytes));
-        if key_id.is_some_and(|id| self.keys.contains_key(id as i64)) {
+        if error == Self::ERR_DECRYPT_FAILED
+            && std::fs::read(globalize(&path))
+                .ok()
+                .and_then(|bytes| upsave::key_id(&bytes))
+                .is_some_and(|id| self.keys.contains_key(id as i64))
+        {
             damaged.push(Self::ERR_DECRYPT_FAILED);
         }
         // A write that fails after a good read (version backup, rewrite) does not damage the file.
@@ -327,12 +329,14 @@ impl Upsave {
         let saved = (|| {
             let (path, meta) = (globalize(&path), meta_from(&meta));
             let keys = self.key_ring().map_err(Error::Encode)?;
-            match (upsave::save_meta(&path, &meta), keys) {
-                (Err(Error::DecryptFailed), Some(keys)) => {
-                    upsave::save_meta_encrypted(&path, &meta, &keys)
+            let bytes = std::fs::read(&path)?;
+            let bytes = match keys {
+                Some(keys) if upsave::key_id(&bytes).is_some() => {
+                    upsave::replace_meta_encrypted(&bytes, &meta, &keys)?
                 }
-                (result, _) => result,
-            }
+                _ => upsave::replace_meta(&bytes, &meta)?,
+            };
+            upsave::write_atomic(path, &bytes)
         })();
         let mut result = UpsaveResult::new_gd();
         if let Err(e) = saved {
