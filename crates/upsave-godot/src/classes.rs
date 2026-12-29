@@ -19,7 +19,8 @@ use upsave::{
 
 use crate::convert::{encode_variant, to_objects, to_value, to_variant};
 
-/// Base of the classes whose `@export` properties are saved.
+/// Base of the classes whose `@export` properties are saved. Saved properties must have no side
+/// effects: their read order during saving is unspecified.
 #[derive(GodotClass)]
 #[class(base = Resource, init, tool)]
 pub struct SaveData {
@@ -187,8 +188,9 @@ impl Upsave {
     pub const ERR_DECODE: i64 = 16;
 
     /// Saves `data` at the latest version, rotating the backups. Only its properties are checked
-    /// against the schema, not its class. `meta` takes `slot_name`,
-    /// `play_time_secs`, `fields` (strings), `screenshot` (bytes) and `saved_at` (now if missing).
+    /// against the schema, not its class; saved properties must have no side effects. `meta` takes
+    /// `slot_name`, `play_time_secs`, `fields` (strings), `screenshot` (bytes) and `saved_at` (now
+    /// if missing).
     #[func]
     fn save(&self, path: GString, data: Gd<SaveData>, meta: VarDictionary) -> Gd<UpsaveResult> {
         let saved = (|| {

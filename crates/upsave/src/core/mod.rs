@@ -52,4 +52,6 @@ pub use saveable::{
     encode_saveable_with, load_saveable, opaque, same_name,
 };
 pub use schema::{Field, Schema, Type, TypeDef, Variant};
+#[doc(hidden)]
+pub use value::Fail;
 pub use value::{Value, decode_value, decode_value_with, encode_value};

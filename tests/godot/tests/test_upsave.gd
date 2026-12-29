@@ -497,3 +497,77 @@ func test_direct_binary_save_checks_ranges_and_variants() -> void:
 	data.choices = [{}] as Array[Dictionary]
 	check_eq(upsave.save(path("no_var.sav"), data, {}).error, Upsave.ERR_ENCODE, "missing variant")
 	done()
+
+
+func test_direct_binary_error_paths_match_value_path() -> void:
+	# Compare direct binary error messages against the Value path (JSON) on list, enum, and map errors.
+	var data_script := GDScript.new()
+	data_script.source_code = (
+		"extends SaveData\n"
+		+ "@export var bytes: Array[int] = [1]\n"
+		+ "@export var scores: Dictionary[int, int] = {1: 2}\n"
+		+ "@export var choices: Array[Dictionary] = [{\"variant\": \"One\", \"0\": 3}]\n"
+	)
+	data_script.reload()
+	var migration := SaveMigration.new()
+	migration.version = 1
+	migration.name = "init"
+	migration.schema = JSON.stringify({
+		"root": {"ref": "ErrData"},
+		"types": {
+			"ErrData": {"struct": [
+				{"name": "bytes", "type": {"list": "u8"}},
+				{"name": "scores", "type": {"map": ["u8", "u8"]}},
+				{"name": "choices", "type": {"list": {"ref": "Choice"}}},
+			]},
+			"Choice": {"enum": [
+				{"name": "One", "fields": [{"name": "0", "type": "u8"}]},
+			]},
+		},
+	})
+	var migrations := SaveMigrations.new()
+	migrations.migrations = [migration] as Array[SaveMigration]
+	var bin := Upsave.new()
+	bin.migrations = migrations
+	bin.backups = 0
+	var js := Upsave.new()
+	js.migrations = migrations
+	js.format = Upsave.FORMAT_JSON
+	js.backups = 0
+
+	# List element path: bytes.0: ...
+	var d_list: SaveData = data_script.new()
+	d_list.bytes = [256] as Array[int]
+	var r_bin := bin.save(path("err_list_bin.sav"), d_list, {})
+	var r_js := js.save(path("err_list_js.sav"), d_list, {})
+	check_eq(r_bin.error, Upsave.ERR_ENCODE, "list error code")
+	check_eq(r_bin.message, r_js.message, "list error path")
+	check(r_bin.message.contains("bytes.0:"), "list uses dot separator: %s" % r_bin.message)
+
+	# Enum variant field path: choices.0.One.0: ...
+	var d_enum: SaveData = data_script.new()
+	d_enum.choices = [{"variant": "One", "0": 256}] as Array[Dictionary]
+	r_bin = bin.save(path("err_enum_bin.sav"), d_enum, {})
+	r_js = js.save(path("err_enum_js.sav"), d_enum, {})
+	check_eq(r_bin.error, Upsave.ERR_ENCODE, "enum error code")
+	check_eq(r_bin.message, r_js.message, "enum error path")
+	check(r_bin.message.contains("choices.0.One.0:"), "enum includes variant: %s" % r_bin.message)
+
+	# Map key path: scores.key 0: ...
+	var d_key: SaveData = data_script.new()
+	d_key.scores = {256: 1} as Dictionary[int, int]
+	r_bin = bin.save(path("err_key_bin.sav"), d_key, {})
+	r_js = js.save(path("err_key_js.sav"), d_key, {})
+	check_eq(r_bin.error, Upsave.ERR_ENCODE, "map key error code")
+	check_eq(r_bin.message, r_js.message, "map key error path")
+	check(r_bin.message.contains("scores.key 0:"), "map key path: %s" % r_bin.message)
+
+	# Map value path: scores.0: ...
+	var d_val: SaveData = data_script.new()
+	d_val.scores = {1: 256} as Dictionary[int, int]
+	r_bin = bin.save(path("err_val_bin.sav"), d_val, {})
+	r_js = js.save(path("err_val_js.sav"), d_val, {})
+	check_eq(r_bin.error, Upsave.ERR_ENCODE, "map value error code")
+	check_eq(r_bin.message, r_js.message, "map value error path")
+	check(r_bin.message.contains("scores.0:"), "map value path: %s" % r_bin.message)
+	done()

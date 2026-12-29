@@ -4,23 +4,28 @@ use std::collections::BTreeMap;
 
 use godot::classes::{Object, ProjectSettings, Script};
 use godot::prelude::*;
-use upsave::{Error, Field, Limits, Schema, Type, TypeDef, Value};
+use upsave::{Error, Fail, Field, Limits, Schema, Type, TypeDef, Value};
 
 type Converted<T> = Result<T, String>;
-type Encoded<T = ()> = Result<T, Error>;
+type Step<T = ()> = Result<T, Fail>;
 
 const MAX_DEPTH: usize = 128;
 
 /// Encodes `variant` as the `postcard` payload of `schema`, enforcing `limits.max_payload` on
 /// decoded `Value` memory without building an intermediate `Value` tree.
-pub fn encode_variant(schema: &Schema, variant: &Variant, limits: &Limits) -> Encoded<Vec<u8>> {
+pub fn encode_variant(
+    schema: &Schema,
+    variant: &Variant,
+    limits: &Limits,
+) -> Result<Vec<u8>, Error> {
     let mut encoder = BinaryEncoder {
         schema,
         out: Vec::new(),
         budget: limits.max_payload,
-        limit: limits.max_payload,
     };
-    encoder.encode(&schema.root, variant, 0)?;
+    encoder
+        .encode(&schema.root, variant, 0)
+        .map_err(|f| f.into_encode(limits.max_payload))?;
     Ok(encoder.out)
 }
 
@@ -35,15 +40,11 @@ struct BinaryEncoder<'a> {
     schema: &'a Schema,
     out: Vec<u8>,
     budget: usize,
-    limit: usize,
 }
 
 impl BinaryEncoder<'_> {
-    fn spend(&mut self, bytes: usize) -> Encoded {
-        self.budget = self
-            .budget
-            .checked_sub(bytes)
-            .ok_or(Error::PayloadTooLarge { limit: self.limit })?;
+    fn spend(&mut self, bytes: usize) -> Step {
+        self.budget = self.budget.checked_sub(bytes).ok_or_else(Fail::too_large)?;
         Ok(())
     }
 
@@ -61,17 +62,17 @@ impl BinaryEncoder<'_> {
         }
     }
 
-    fn encode(&mut self, ty: &Type, variant: &Variant, depth: usize) -> Encoded {
+    fn encode(&mut self, ty: &Type, variant: &Variant, depth: usize) -> Step {
         let depth = if matches!(ty, Type::List(_) | Type::Map(..) | Type::Ref(_)) {
             if depth == MAX_DEPTH {
-                return Err(Error::Encode("nested too deep".into()));
+                return Err(Fail::new("nested too deep"));
             }
             depth + 1
         } else {
             depth
         };
         let kind = variant.get_type();
-        let wrong = || Error::Encode(format!("expected {ty:?}, got {kind:?}"));
+        let wrong = || Fail::new(format!("expected {ty:?}, got {kind:?}"));
         if !matches!(ty, Type::Option(_)) || variant.is_nil() {
             self.spend(size_of::<Value>())?;
         }
@@ -179,7 +180,7 @@ impl BinaryEncoder<'_> {
                 self.push_varint(array.len() as u64);
                 for (i, item) in array.iter_shared().enumerate() {
                     self.encode(inner, &item, depth)
-                        .map_err(|e| at_err(&i.to_string(), e))?;
+                        .map_err(|f| f.at(i.to_string()))?;
                 }
             }
             Type::Map(key_ty, value_ty) if kind == VariantType::DICTIONARY => {
@@ -193,22 +194,21 @@ impl BinaryEncoder<'_> {
                     let dict: AnyDictionary = variant.to();
                     let variant_name = dict
                         .get("variant")
-                        .ok_or_else(|| Error::Encode("missing the key variant".into()))?
+                        .ok_or_else(|| Fail::new("missing the key variant"))?
                         .stringify()
                         .to_string();
                     let Some(index) = variants.iter().position(|v| v.name == variant_name) else {
-                        return Err(Error::Encode(format!(
-                            "{name} has no variant {variant_name}"
-                        )));
+                        return Err(Fail::new(format!("{name} has no variant {variant_name}")));
                     };
                     self.push_varint(index as u64);
                     for field in &variants[index].fields {
                         let value = dict.get(field.name.as_str()).unwrap_or_default();
                         self.encode(&field.ty, &value, depth)
-                            .map_err(|e| at_err(&field.name, e))?;
+                            .map_err(|f| f.at(&field.name).at(&variant_name))?;
                     }
                 }
-                _ => return Err(wrong()),
+                Some(_) => return Err(wrong()),
+                None => return Err(Fail::new(format!("unknown type {name}"))),
             },
             _ => return Err(wrong()),
         }
@@ -222,28 +222,28 @@ impl BinaryEncoder<'_> {
         value_ty: &Type,
         variant: &Variant,
         depth: usize,
-    ) -> Encoded {
+    ) -> Step {
         let dict: AnyDictionary = variant.to();
         let min_mem = dict
             .len()
             .checked_mul(2 * size_of::<Value>())
-            .ok_or(Error::PayloadTooLarge { limit: self.limit })?;
+            .ok_or_else(Fail::too_large)?;
         if min_mem > self.budget {
-            return Err(Error::PayloadTooLarge { limit: self.limit });
+            return Err(Fail::too_large());
         }
         let mut entries = Vec::with_capacity(dict.len());
-        for (k, v) in dict.iter_shared() {
-            let key = read_map_key(key_ty, &k).map_err(|e| at_err("key", e))?;
+        for (i, (k, v)) in dict.iter_shared().enumerate() {
+            let key = read_map_key(key_ty, &k).map_err(|f| f.at(format!("key {i}")))?;
             entries.push((key, v));
         }
         if !entries.windows(2).all(|w| w[0].0 < w[1].0) {
             entries.sort_by(|a, b| a.0.cmp(&b.0));
             if entries.windows(2).any(|w| w[0].0 == w[1].0) {
-                return Err(Error::Encode("the same key twice".into()));
+                return Err(Fail::new("the same key twice"));
             }
         }
         self.push_varint(entries.len() as u64);
-        for (key, val) in entries {
+        for (i, (key, val)) in entries.into_iter().enumerate() {
             self.spend(size_of::<Value>())?;
             match (key_ty, &key) {
                 (Type::Bool, MapKey::Bool(b)) => self.out.push(*b as u8),
@@ -258,32 +258,20 @@ impl BinaryEncoder<'_> {
                 }
                 _ => unreachable!("checked by read_map_key"),
             }
-            self.encode(value_ty, &val, depth).map_err(|e| {
-                let name = match &key {
-                    MapKey::Bool(b) => b.to_string(),
-                    MapKey::Int(i) => i.to_string(),
-                    MapKey::String(s) => s.clone(),
-                };
-                at_err(&name, e)
-            })?;
+            self.encode(value_ty, &val, depth)
+                .map_err(|f| f.at(i.to_string()))?;
         }
         Ok(())
     }
 
-    fn encode_struct_fields(
-        &mut self,
-        fields: &[Field],
-        variant: &Variant,
-        depth: usize,
-    ) -> Encoded {
+    fn encode_struct_fields(&mut self, fields: &[Field], variant: &Variant, depth: usize) -> Step {
         match variant.get_type() {
             VariantType::OBJECT => {
-                let object: Gd<Object> =
-                    variant.try_to().map_err(|e| Error::Encode(e.to_string()))?;
+                let object: Gd<Object> = variant.try_to().map_err(|e| Fail::new(e.to_string()))?;
                 for field in fields {
                     let value = object.get(field.name.as_str());
                     self.encode(&field.ty, &value, depth)
-                        .map_err(|e| at_err(&field.name, e))?;
+                        .map_err(|f| f.at(&field.name))?;
                 }
             }
             VariantType::DICTIONARY => {
@@ -291,26 +279,26 @@ impl BinaryEncoder<'_> {
                 for key in dict.keys_shared() {
                     let key = key.stringify().to_string();
                     if !fields.iter().any(|f| f.name == key) {
-                        return Err(Error::Encode(format!("unknown field {key}")));
+                        return Err(Fail::new(format!("unknown field {key}")));
                     }
                 }
                 for field in fields {
                     let Some(value) = dict.get(field.name.as_str()) else {
-                        return Err(Error::Encode(format!("missing field {}", field.name)));
+                        return Err(Fail::new(format!("missing field {}", field.name)));
                     };
                     self.encode(&field.ty, &value, depth)
-                        .map_err(|e| at_err(&field.name, e))?;
+                        .map_err(|f| f.at(&field.name))?;
                 }
             }
-            kind => return Err(Error::Encode(format!("expected a struct, got {kind:?}"))),
+            kind => return Err(Fail::new(format!("expected a struct, got {kind:?}"))),
         }
         Ok(())
     }
 }
 
-fn read_map_key(ty: &Type, variant: &Variant) -> Encoded<MapKey> {
+fn read_map_key(ty: &Type, variant: &Variant) -> Step<MapKey> {
     let kind = variant.get_type();
-    let wrong = || Error::Encode(format!("expected {ty:?}, got {kind:?}"));
+    let wrong = || Fail::new(format!("expected {ty:?}, got {kind:?}"));
     match ty {
         Type::Bool if kind == VariantType::BOOL => Ok(MapKey::Bool(variant.to())),
         Type::U8 if kind == VariantType::INT => {
@@ -359,31 +347,24 @@ fn read_map_key(ty: &Type, variant: &Variant) -> Encoded<MapKey> {
     }
 }
 
-fn unsigned_in_range(ty: &Type, i: i64, max: u64) -> Encoded<u64> {
+fn unsigned_in_range(ty: &Type, i: i64, max: u64) -> Step<u64> {
     if i >= 0 && i as u64 <= max {
         Ok(i as u64)
     } else {
-        Err(Error::Encode(format!("expected {ty:?}, got integer")))
+        Err(Fail::new(format!("expected {ty:?}, got integer")))
     }
 }
 
-fn signed_in_range(ty: &Type, i: i64, min: i64, max: i64) -> Encoded<i64> {
+fn signed_in_range(ty: &Type, i: i64, min: i64, max: i64) -> Step<i64> {
     if (min..=max).contains(&i) {
         Ok(i)
     } else {
-        Err(Error::Encode(format!("expected {ty:?}, got integer")))
+        Err(Fail::new(format!("expected {ty:?}, got integer")))
     }
 }
 
 fn zigzag(i: i64) -> u64 {
     ((i << 1) ^ (i >> 63)) as u64
-}
-
-fn at_err(name: &str, error: Error) -> Error {
-    match error {
-        Error::Encode(message) => Error::Encode(format!("{name}: {message}")),
-        other => other,
-    }
 }
 
 fn at(name: &str) -> impl Fn(String) -> String + '_ {

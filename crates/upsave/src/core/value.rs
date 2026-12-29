@@ -77,7 +77,7 @@ pub(super) fn nest(ty: &Type, depth: usize) -> Step<usize> {
 }
 
 /// An error with the path to the value, filled while unwinding.
-pub(super) struct Fail {
+pub struct Fail {
     path: Vec<String>,
     message: String,
     /// The decoded values would take more memory than `Limits::max_payload`.
@@ -85,7 +85,7 @@ pub(super) struct Fail {
 }
 
 impl Fail {
-    pub(super) fn new(message: impl Into<String>) -> Fail {
+    pub fn new(message: impl Into<String>) -> Fail {
         Fail {
             path: Vec::new(),
             message: message.into(),
@@ -93,14 +93,14 @@ impl Fail {
         }
     }
 
-    pub(super) fn too_large() -> Fail {
+    pub fn too_large() -> Fail {
         Fail {
             too_large: true,
             ..Fail::new("the values take too much memory")
         }
     }
 
-    pub(super) fn at(mut self, name: impl Into<String>) -> Fail {
+    pub fn at(mut self, name: impl Into<String>) -> Fail {
         self.path.push(name.into());
         self
     }
@@ -111,6 +111,14 @@ impl Fail {
         }
         self.path.reverse();
         format!("{}: {}", self.path.join("."), self.message)
+    }
+
+    /// The error of encoding with `max_payload` set to `limit`.
+    pub fn into_encode(self, limit: usize) -> Error {
+        match self.too_large {
+            true => Error::PayloadTooLarge { limit },
+            false => Error::Encode(self.message()),
+        }
     }
 
     /// The error of a decoding with `max_payload` set to `limit`.
