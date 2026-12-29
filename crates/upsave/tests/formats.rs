@@ -256,6 +256,7 @@ fn toml_with_a_root_other_than_a_table_is_not_written() {
         encode(&5, &meta(), &header),
         encode(&vec![1, 2], &meta(), &header),
         encode(&Pet::None, &meta(), &header),
+        encode(&None::<State>, &meta(), &header),
     ] {
         assert!(matches!(result, Err(Error::Encode(_))), "{result:?}");
     }

@@ -102,8 +102,14 @@ fn rotate(
 fn keep_apart(path: &Path, why: &str, current: &[u8]) -> Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".{why}.bak"));
-    if fs::exists(&name)? && fs::read(&name)? != current {
+    if fs::exists(&name)? {
+        if fs::read(&name)? == current {
+            return Ok(());
+        }
         name.push("2");
+        if fs::exists(&name)? && fs::read(&name)? == current {
+            return Ok(());
+        }
     }
     write_atomic(PathBuf::from(name), current)
 }

@@ -474,12 +474,14 @@ pub(crate) fn is_save(bytes: &[u8], limits: &Limits) -> bool {
     }
     #[derive(Deserialize)]
     struct Root {
-        upsave: Option<IgnoredAny>,
+        #[serde(rename = "upsave")]
+        _upsave: IgnoredAny,
     }
     let is_json = |text: &[u8]| {
         text.trim_ascii_start().starts_with(b"{")
             && match serde_json::from_slice::<Root>(text) {
-                Ok(root) => root.upsave.is_some(),
+                Ok(_) => true,
+                Err(e) if e.is_data() => false,
                 // Damaged: where the name is cannot be told.
                 Err(_) => text.windows(8).any(|w| w == b"\"upsave\""),
             }
@@ -681,9 +683,12 @@ pub(crate) fn encode_text<T: Serialize>(
         }
     };
     let text = write(String::new())?;
-    // Any other value comes before the tables, and the file would not be recognized.
+    // Any other value comes before the tables, and the file would not be recognized; `None` is
+    // left out, and the file would not pass the checks.
     #[cfg(feature = "toml")]
-    if format == Format::Toml && !text.starts_with(b"[") {
+    if format == Format::Toml
+        && (!text.starts_with(b"[") || document::<IgnoredAny>(format, &text).is_err())
+    {
         return Err(Error::Encode(
             "the root of a TOML save must be a table".into(),
         ));

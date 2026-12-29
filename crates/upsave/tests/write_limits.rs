@@ -399,10 +399,17 @@ fn a_file_over_the_limit_is_kept_apart_from_the_backups() {
     write_with_backups_with(&path, &small, 1, &limits(2000)).unwrap();
     assert_eq!(fs::read(&path).unwrap(), small);
     assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), small);
-    assert_eq!(
-        fs::read(dir.path().join("slot1.sav.large.bak")).unwrap(),
-        bytes
-    );
+    let apart = dir.path().join("slot1.sav.large.bak");
+    assert_eq!(fs::read(&apart).unwrap(), bytes);
+
+    // Saving again after a failed write finds the same file: its copy is not written again.
+    let old = std::time::SystemTime::UNIX_EPOCH;
+    let file = fs::File::options().write(true).open(&apart).unwrap();
+    file.set_modified(old).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    write_with_backups_with(&path, &small, 1, &limits(2000)).unwrap();
+    assert_eq!(fs::metadata(&apart).unwrap().modified().unwrap(), old);
+    assert!(!dir.path().join("slot1.sav.large.bak2").exists());
 }
 
 #[test]

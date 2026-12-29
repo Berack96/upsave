@@ -402,8 +402,8 @@ impl Upsave {
 
     /// Brings every save in the folder `dir` to the latest version, keeping a backup of the
     /// version of each migrated file; backups are skipped. `options`: `allow_destructive` and
-    /// `dry_run` (only decode and migrate in memory), both `false` if missing. The outcome of each
-    /// file is in `report`; `error` is about the folder itself.
+    /// `dry_run` (only decode, migrate and encode in memory), both `false` if missing. The outcome
+    /// of each file is in `report`; `error` is about the folder itself.
     #[func]
     fn migrate_folder(&self, dir: GString, options: VarDictionary) -> Gd<UpsaveResult> {
         let dry_run = options.get("dry_run").is_some_and(|v| v.booleanize());

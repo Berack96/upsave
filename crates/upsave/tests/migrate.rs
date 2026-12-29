@@ -532,10 +532,12 @@ fn migrate_folder_skips_the_json_that_is_not_a_save() {
     fs::write(dir.path().join("plugins.json"), other).unwrap();
     let damaged = dir.path().join("b.sav");
     fs::write(&damaged, r#"{"upsave":{"container_version":2,"#).unwrap();
+    let null = dir.path().join("c.sav");
+    fs::write(&null, r#"{"upsave":null,"meta":{},"data":{}}"#).unwrap();
     let report = migrate_folder(dir.path(), &chain(&[1, 2, 3]), &allow(), true).unwrap();
     assert_eq!(report.migrated, [(save, 1)]);
     let failed: Vec<_> = report.failed.iter().map(|(path, _)| path).collect();
-    assert_eq!(failed, [&damaged]);
+    assert_eq!(failed, [&damaged, &null]);
 }
 
 /// Over the limit, what a compressed file holds is not known.
