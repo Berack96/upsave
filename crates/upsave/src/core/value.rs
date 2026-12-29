@@ -46,6 +46,16 @@ pub fn decode_value(schema: &Schema, bytes: &[u8]) -> Result<Value> {
 /// `decode_value` with the given limits: `max_payload` bounds, roughly, the memory of the
 /// decoded values.
 pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Result<Value> {
+    read::<true>(schema, bytes, limits)
+}
+
+/// Fails exactly when `decode_value_with` does, without keeping the values.
+pub(super) fn check_value(schema: &Schema, bytes: &[u8], limits: &Limits) -> Result<()> {
+    read::<false>(schema, bytes, limits).map(drop)
+}
+
+/// Without `BUILD`, the values read are left empty.
+fn read<const BUILD: bool>(schema: &Schema, bytes: &[u8], limits: &Limits) -> Result<Value> {
     let limit = limits.max_payload;
     let mut reader = Reader {
         bytes,
@@ -53,7 +63,7 @@ pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Resu
         budget: limit,
     };
     let value = reader
-        .value(schema, &schema.root, 0)
+        .value::<BUILD>(schema, &schema.root, 0)
         .map_err(|f| f.into_decode(limit))?;
     if reader.pos != bytes.len() {
         return Err(Error::Decode("bytes left after the data".into()));
@@ -392,12 +402,18 @@ impl Reader<'_> {
         Ok(len as usize)
     }
 
-    fn value(&mut self, schema: &Schema, ty: &Type, depth: usize) -> Step<Value> {
+    fn value<const BUILD: bool>(
+        &mut self,
+        schema: &Schema,
+        ty: &Type,
+        depth: usize,
+    ) -> Step<Value> {
         let depth = nest(ty, depth)?;
         // An option is one `Value`: the inner one, or `Null`.
         if !matches!(ty, Type::Option(_)) {
             self.spend(size_of::<Value>())?;
         }
+        let text = |s: &str| if BUILD { s.to_owned() } else { String::new() };
         Ok(match ty {
             Type::Bool => match self.byte()? {
                 0 => Value::Bool(false),
@@ -419,7 +435,7 @@ impl Reader<'_> {
                 self.spend(len)?;
                 let bytes = self.take(len)?;
                 let s = std::str::from_utf8(bytes).map_err(|_| Fail::new("invalid UTF-8"))?;
-                Value::String(s.to_owned())
+                Value::String(text(s))
             }
             Type::Vector2
             | Type::Vector3
@@ -428,11 +444,13 @@ impl Reader<'_> {
             | Type::Rect2
             | Type::Quaternion => {
                 let n = components(ty).expect("a Godot value type");
-                let mut items = Vec::with_capacity(n);
+                let mut items = Vec::with_capacity(if BUILD { n } else { 0 });
                 for _ in 0..n {
                     self.spend(size_of::<Value>())?;
                     let f = f32::from_le_bytes(self.take(4)?.try_into().unwrap());
-                    items.push(Value::Float(f as f64));
+                    if BUILD {
+                        items.push(Value::Float(f as f64));
+                    }
                 }
                 Value::List(items)
             }
@@ -441,18 +459,29 @@ impl Reader<'_> {
                     self.spend(size_of::<Value>())?;
                     Value::Null
                 }
-                1 => self.value(schema, inner, depth)?,
+                1 => self.value::<BUILD>(schema, inner, depth)?,
                 _ => return Err(Fail::new("option tag other than 0 or 1")),
             },
             Type::List(inner) => {
                 // Empty structs take no bytes: only the budget bounds how many they are.
                 let len = self.varint(u64::MAX)?;
+                // Bytes are all valid: a list that is whole and in the budget is checked at once.
+                if !BUILD && matches!(**inner, Type::U8 | Type::I8) {
+                    let memory = len.saturating_mul(size_of::<Value>() as u64);
+                    if len <= (self.bytes.len() - self.pos) as u64 && memory <= self.budget as u64 {
+                        self.pos += len as usize;
+                        self.budget -= memory as usize;
+                        return Ok(Value::Null);
+                    }
+                }
                 let mut items = Vec::new();
                 for i in 0..len {
-                    items.push(
-                        self.value(schema, inner, depth)
-                            .map_err(|f| f.at(i.to_string()))?,
-                    );
+                    let item = self
+                        .value::<BUILD>(schema, inner, depth)
+                        .map_err(|f| f.at(i.to_string()))?;
+                    if BUILD {
+                        items.push(item);
+                    }
                 }
                 Value::List(items)
             }
@@ -461,27 +490,31 @@ impl Reader<'_> {
                 let mut entries = Vec::new();
                 for i in 0..len {
                     let k = self
-                        .value(schema, key_ty, depth)
+                        .value::<BUILD>(schema, key_ty, depth)
                         .map_err(|f| f.at(format!("key {i}")))?;
                     let v = self
-                        .value(schema, value_ty, depth)
+                        .value::<BUILD>(schema, value_ty, depth)
                         .map_err(|f| f.at(i.to_string()))?;
-                    entries.push((k, v));
+                    if BUILD {
+                        entries.push((k, v));
+                    }
                 }
                 Value::Map(entries)
             }
             Type::Ref(name) => match named(schema, name)? {
-                TypeDef::Struct(fields) => Value::Struct(self.fields(schema, fields, depth)?),
+                TypeDef::Struct(fields) => {
+                    Value::Struct(self.fields::<BUILD>(schema, fields, depth)?)
+                }
                 TypeDef::Enum(variants) => {
                     let index = self.varint(u32::MAX as u64)?;
                     let Some(variant) = variants.get(index as usize) else {
                         return Err(Fail::new(format!("{name} has no variant {index}")));
                     };
                     let fields = self
-                        .fields(schema, &variant.fields, depth)
+                        .fields::<BUILD>(schema, &variant.fields, depth)
                         .map_err(|f| f.at(variant.name.clone()))?;
                     Value::Enum {
-                        variant: variant.name.clone(),
+                        variant: text(&variant.name),
                         fields,
                     }
                 }
@@ -489,7 +522,7 @@ impl Reader<'_> {
         })
     }
 
-    fn fields(
+    fn fields<const BUILD: bool>(
         &mut self,
         schema: &Schema,
         fields: &[Field],
@@ -498,10 +531,67 @@ impl Reader<'_> {
         let mut values = BTreeMap::new();
         for field in fields {
             let value = self
-                .value(schema, &field.ty, depth)
+                .value::<BUILD>(schema, &field.ty, depth)
                 .map_err(|f| f.at(field.name.clone()))?;
-            values.insert(field.name.clone(), value);
+            if BUILD {
+                values.insert(field.name.clone(), value);
+            }
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checking_fails_exactly_when_decoding_does() {
+        let schema = Schema::from_json(
+            r#"{"root":{"ref":"All"},"types":{
+                "All":{"struct":[
+                    {"name":"flag","type":"bool"}, {"name":"byte","type":"i8"},
+                    {"name":"short","type":"u16"}, {"name":"int","type":"i32"},
+                    {"name":"small","type":"f32"}, {"name":"float","type":"f64"},
+                    {"name":"at","type":"vector2"}, {"name":"tiles","type":{"list":"u8"}},
+                    {"name":"names","type":{"map":["string",{"option":"u64"}]}},
+                    {"name":"choices","type":{"list":{"ref":"Choice"}}},
+                    {"name":"empties","type":{"list":{"ref":"Empty"}}}
+                ]},
+                "Empty":{"struct":[]},
+                "Choice":{"enum":[
+                    {"name":"Unit","fields":[]},
+                    {"name":"One","fields":[{"name":"0","type":"string_name"}]}
+                ]}
+            }}"#,
+        )
+        .unwrap();
+        let mut good = vec![1, 0xFF, 0x80, 2, 5];
+        good.extend([0; 4 + 8 + 2 * 4]);
+        good.extend(b"\x03\x09\x00\xFF");
+        good.extend(b"\x02\x01a\x00\x03\xC3\xA8b\x01\x07\x02\x00\x01\x02hi\x03");
+        decode_value(&schema, &good).unwrap();
+
+        let mut payloads: Vec<_> = (0..=good.len()).map(|n| good[..n].to_vec()).collect();
+        payloads.push([&good[..], &[0]].concat());
+        for i in 0..good.len() {
+            for byte in [0, 1, 2, 3, 0x7F, 0x80, 0xFF] {
+                let mut bytes = good.clone();
+                bytes[i] = byte;
+                payloads.push(bytes);
+            }
+        }
+        for bytes in payloads {
+            for max_payload in (0..2000).step_by(size_of::<Value>() / 2).chain([1 << 16]) {
+                let limits = Limits { max_payload };
+                let checked = check_value(&schema, &bytes, &limits);
+                let decoded = decode_value_with(&schema, &bytes, &limits);
+                assert_eq!(
+                    format!("{checked:?}"),
+                    format!("{:?}", decoded.map(drop)),
+                    "{bytes:?} within {max_payload}"
+                );
+            }
+        }
     }
 }
