@@ -18,8 +18,9 @@ pub fn encode_variant(
     variant: &Variant,
     limits: &Limits,
 ) -> Result<Vec<u8>, Error> {
+    let cache = KeyCache::new(schema);
     let mut encoder = BinaryEncoder {
-        schema,
+        cache: &cache,
         out: Vec::new(),
         budget: limits.max_payload,
     };
@@ -36,8 +37,57 @@ enum MapKey {
     String(String),
 }
 
+enum CachedDef<'a> {
+    Struct(Vec<(&'a Field, StringName)>),
+    Enum(Vec<(&'a str, Vec<(&'a Field, Variant)>)>),
+}
+
+/// Pre-built Godot `StringName` and `Variant` keys for one `Schema`, avoiding repeated FFI
+/// allocations across many objects.
+struct KeyCache<'a> {
+    defs: BTreeMap<&'a str, CachedDef<'a>>,
+    variant_key: Variant,
+}
+
+impl<'a> KeyCache<'a> {
+    fn new(schema: &'a Schema) -> Self {
+        let defs = schema
+            .types
+            .iter()
+            .map(|(name, def)| {
+                let cached = match def {
+                    TypeDef::Struct(fields) => CachedDef::Struct(
+                        fields
+                            .iter()
+                            .map(|f| (f, StringName::from(f.name.as_str())))
+                            .collect(),
+                    ),
+                    TypeDef::Enum(variants) => CachedDef::Enum(
+                        variants
+                            .iter()
+                            .map(|v| {
+                                let fs = v
+                                    .fields
+                                    .iter()
+                                    .map(|f| (f, f.name.as_str().to_variant()))
+                                    .collect();
+                                (v.name.as_str(), fs)
+                            })
+                            .collect(),
+                    ),
+                };
+                (name.as_str(), cached)
+            })
+            .collect();
+        Self {
+            defs,
+            variant_key: "variant".to_variant(),
+        }
+    }
+}
+
 struct BinaryEncoder<'a> {
-    schema: &'a Schema,
+    cache: &'a KeyCache<'a>,
     out: Vec<u8>,
     budget: usize,
 }
@@ -62,6 +112,32 @@ impl BinaryEncoder<'_> {
         }
     }
 
+    fn push_gstring(&mut self, gs: &GString) -> Step {
+        let chars = gs.chars();
+        let mut byte_len = 0usize;
+        let mut ascii = true;
+        for &ch in chars {
+            let len = ch.len_utf8();
+            byte_len += len;
+            ascii &= len == 1;
+        }
+        self.spend(byte_len)?;
+        self.push_varint(byte_len as u64);
+        self.out.reserve(byte_len);
+        if ascii {
+            for &ch in chars {
+                self.out.push(ch as u8);
+            }
+        } else {
+            let mut buf = [0u8; 4];
+            for &ch in chars {
+                self.out
+                    .extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+        Ok(())
+    }
+
     fn encode(&mut self, ty: &Type, variant: &Variant, depth: usize) -> Step {
         let depth = if matches!(ty, Type::List(_) | Type::Map(..) | Type::Ref(_)) {
             if depth == MAX_DEPTH {
@@ -72,12 +148,13 @@ impl BinaryEncoder<'_> {
             depth
         };
         let kind = variant.get_type();
+        let is_nil = kind == VariantType::NIL;
         let wrong = || Fail::new(format!("expected {ty:?}, got {kind:?}"));
-        if !matches!(ty, Type::Option(_)) || variant.is_nil() {
+        if !matches!(ty, Type::Option(_)) || is_nil {
             self.spend(size_of::<Value>())?;
         }
         match ty {
-            Type::Option(_) if variant.is_nil() => self.out.push(0),
+            Type::Option(_) if is_nil => self.out.push(0),
             Type::Option(inner) => {
                 self.out.push(1);
                 self.encode(inner, variant, depth)?;
@@ -134,10 +211,8 @@ impl BinaryEncoder<'_> {
                 self.out.extend_from_slice(&f.to_le_bytes());
             }
             Type::String | Type::StringName if kind == VariantType::STRING => {
-                let s = variant.to::<GString>().to_string();
-                self.spend(s.len())?;
-                self.push_varint(s.len() as u64);
-                self.out.extend_from_slice(s.as_bytes());
+                let gs: GString = variant.to();
+                self.push_gstring(&gs)?;
             }
             Type::String | Type::StringName if kind == VariantType::STRING_NAME => {
                 let s = variant.to::<StringName>().to_string();
@@ -177,8 +252,10 @@ impl BinaryEncoder<'_> {
             }
             Type::List(inner) if kind == VariantType::ARRAY => {
                 let array: AnyArray = variant.to();
-                self.push_varint(array.len() as u64);
-                for (i, item) in array.iter_shared().enumerate() {
+                let len = array.len();
+                self.push_varint(len as u64);
+                for i in 0..len {
+                    let item = array.at(i);
                     self.encode(inner, &item, depth)
                         .map_err(|f| f.at(i.to_string()))?;
                 }
@@ -186,31 +263,51 @@ impl BinaryEncoder<'_> {
             Type::Map(key_ty, value_ty) if kind == VariantType::DICTIONARY => {
                 self.encode_map(key_ty, value_ty, variant, depth)?;
             }
-            Type::Ref(name) => match self.schema.types.get(name) {
-                Some(TypeDef::Struct(fields)) => {
+            Type::Ref(name) => match self.cache.defs.get(name.as_str()) {
+                Some(CachedDef::Struct(fields)) => {
                     self.encode_struct_fields(fields, variant, depth)?;
                 }
-                Some(TypeDef::Enum(variants)) if kind == VariantType::DICTIONARY => {
-                    let dict: AnyDictionary = variant.to();
-                    let variant_name = dict
-                        .get("variant")
-                        .ok_or_else(|| Fail::new("missing the key variant"))?
-                        .stringify()
-                        .to_string();
-                    let Some(index) = variants.iter().position(|v| v.name == variant_name) else {
-                        return Err(Fail::new(format!("{name} has no variant {variant_name}")));
-                    };
-                    self.push_varint(index as u64);
-                    for field in &variants[index].fields {
-                        let value = dict.get(field.name.as_str()).unwrap_or_default();
-                        self.encode(&field.ty, &value, depth)
-                            .map_err(|f| f.at(&field.name).at(&variant_name))?;
-                    }
+                Some(CachedDef::Enum(variants)) if kind == VariantType::DICTIONARY => {
+                    self.encode_enum_dict(name, variants, variant, depth)?;
                 }
                 Some(_) => return Err(wrong()),
                 None => return Err(Fail::new(format!("unknown type {name}"))),
             },
             _ => return Err(wrong()),
+        }
+        Ok(())
+    }
+
+    fn encode_enum_dict(
+        &mut self,
+        name: &str,
+        variants: &[(&str, Vec<(&Field, Variant)>)],
+        variant: &Variant,
+        depth: usize,
+    ) -> Step {
+        let dict = variant.to::<AnyDictionary>().try_cast_var_dictionary();
+        let v = match &dict {
+            Ok(vd) => {
+                let v = vd.get_or_nil(&self.cache.variant_key);
+                if v.get_type() == VariantType::NIL && !vd.contains_key(&self.cache.variant_key) {
+                    return Err(Fail::new("missing the key variant"));
+                }
+                v
+            }
+            Err(d) => d
+                .get(&self.cache.variant_key)
+                .ok_or_else(|| Fail::new("missing the key variant"))?,
+        };
+        let index = find_enum_variant(name, variants, &v)?;
+        let (vname, fields) = &variants[index];
+        self.push_varint(index as u64);
+        for (field, key_var) in fields {
+            let value = match &dict {
+                Ok(vd) => vd.get_or_nil(key_var),
+                Err(d) => d.get(key_var).unwrap_or_default(),
+            };
+            self.encode(&field.ty, &value, depth)
+                .map_err(|f| f.at(&field.name).at(*vname))?;
         }
         Ok(())
     }
@@ -224,17 +321,19 @@ impl BinaryEncoder<'_> {
         depth: usize,
     ) -> Step {
         let dict: AnyDictionary = variant.to();
-        let min_mem = dict
-            .len()
+        let len = dict.len();
+        let min_mem = len
             .checked_mul(2 * size_of::<Value>())
             .ok_or_else(Fail::too_large)?;
         if min_mem > self.budget {
             return Err(Fail::too_large());
         }
-        let mut entries = Vec::with_capacity(dict.len());
-        for (i, (k, v)) in dict.iter_shared().enumerate() {
-            let key = read_map_key(key_ty, &k).map_err(|f| f.at(format!("key {i}")))?;
-            entries.push((key, v));
+        let mut entries = Vec::with_capacity(len);
+        let keys = dict.keys_array();
+        let values = dict.values_array();
+        for i in 0..len {
+            let key = read_map_key(key_ty, &keys.at(i)).map_err(|f| f.at(format!("key {i}")))?;
+            entries.push((key, values.at(i)));
         }
         if !entries.windows(2).all(|w| w[0].0 < w[1].0) {
             entries.sort_by(|a, b| a.0.cmp(&b.0));
@@ -264,12 +363,17 @@ impl BinaryEncoder<'_> {
         Ok(())
     }
 
-    fn encode_struct_fields(&mut self, fields: &[Field], variant: &Variant, depth: usize) -> Step {
+    fn encode_struct_fields(
+        &mut self,
+        fields: &[(&Field, StringName)],
+        variant: &Variant,
+        depth: usize,
+    ) -> Step {
         match variant.get_type() {
             VariantType::OBJECT => {
                 let object: Gd<Object> = variant.try_to().map_err(|e| Fail::new(e.to_string()))?;
-                for field in fields {
-                    let value = object.get(field.name.as_str());
+                for (field, sn) in fields {
+                    let value = object.get(sn);
                     self.encode(&field.ty, &value, depth)
                         .map_err(|f| f.at(&field.name))?;
                 }
@@ -278,11 +382,11 @@ impl BinaryEncoder<'_> {
                 let dict: AnyDictionary = variant.to();
                 for key in dict.keys_shared() {
                     let key = key.stringify().to_string();
-                    if !fields.iter().any(|f| f.name == key) {
+                    if !fields.iter().any(|(f, _)| f.name == key) {
                         return Err(Fail::new(format!("unknown field {key}")));
                     }
                 }
-                for field in fields {
+                for (field, _) in fields {
                     let Some(value) = dict.get(field.name.as_str()) else {
                         return Err(Fail::new(format!("missing field {}", field.name)));
                     };
@@ -294,6 +398,22 @@ impl BinaryEncoder<'_> {
         }
         Ok(())
     }
+}
+
+fn find_enum_variant(
+    name: &str,
+    variants: &[(&str, Vec<(&Field, Variant)>)],
+    value: &Variant,
+) -> Step<usize> {
+    let gs: GString = if value.get_type() == VariantType::STRING {
+        value.to()
+    } else {
+        value.stringify()
+    };
+    variants
+        .iter()
+        .position(|(vname, _)| gs == *vname)
+        .ok_or_else(|| Fail::new(format!("{name} has no variant {gs}")))
 }
 
 fn read_map_key(ty: &Type, variant: &Variant) -> Step<MapKey> {
