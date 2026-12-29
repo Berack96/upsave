@@ -26,6 +26,13 @@ pub(super) fn from_slice<T: DeserializeOwned>(json: &[u8]) -> serde_json::Result
     Ok(value)
 }
 
+/// Whether `serde_json` writes `f` as `text`, from an `f64` or an `f32`: they use exponents from
+/// different magnitudes.
+fn is_written_as(f: f64, text: &str) -> bool {
+    serde_json::to_string(&f).is_ok_and(|same| same == text)
+        || serde_json::to_string(&(f as f32)).is_ok_and(|same| same == text)
+}
+
 /// Wraps a deserializer of `serde_json`, or what it passes to a visitor.
 struct Exact<T> {
     inner: T,
@@ -137,9 +144,7 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Exact<D> {
             }
             let float = text.parse().ok().filter(|f: &f64| f.is_finite());
             // With `arbitrary_precision` a `Number` keeps the digits an `f64` cannot hold.
-            let keep = |f: &f64| {
-                !*ARBITRARY_PRECISION || serde_json::to_string(f).is_ok_and(|same| same == text)
-            };
+            let keep = |f: &f64| !*ARBITRARY_PRECISION || is_written_as(*f, text);
             match float.filter(keep) {
                 Some(f) => return visitor.visit_f64(f),
                 None if !*ARBITRARY_PRECISION => {
@@ -313,5 +318,21 @@ impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Exact<A> {
     ) -> Result<V::Value, A::Error> {
         let visitor = self.wrap(visitor);
         self.inner.struct_variant(fields, visitor)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_written_as;
+
+    #[test]
+    fn floats_of_both_sizes_are_told_from_longer_numbers() {
+        for f in [1e-6_f32, 0.1, 1.5, 1e13, 1e14, 1e15, 1e16, f32::MAX] {
+            let text = serde_json::to_string(&f).unwrap();
+            assert!(is_written_as(text.parse().unwrap(), &text), "{text}");
+        }
+        for text in ["0.1000000000000000000001", "123456789012345678901234567890"] {
+            assert!(!is_written_as(text.parse().unwrap(), text), "{text}");
+        }
     }
 }
