@@ -19,7 +19,9 @@ func path(slot: String) -> String:
 
 ## The slots of the folder, most recently saved first, then the damaged ones. Each is
 ## `{"slot", "path", "error", "message", "version", "meta"}`: only the metadata is read.
+## Waits for pending background saves before scanning.
 func list() -> Array[Dictionary]:
+	upsave.flush()
 	var slots: Array[Dictionary] = []
 	if not DirAccess.dir_exists_absolute(folder):
 		return slots
@@ -47,13 +49,21 @@ func save(slot: String, data: SaveData, meta: Dictionary = {}) -> UpsaveResult:
 	return upsave.save(path(slot), data, meta)
 
 
+## Saves `data` in `slot` on a background thread, creating the folder if needed.
+## Returns a `SaveRequest` whose `finished(result)` signal emits once on the main thread.
+func save_async(slot: String, data: SaveData, meta: Dictionary = {}) -> SaveRequest:
+	DirAccess.make_dir_recursive_absolute(folder)
+	return upsave.save_async(path(slot), data, meta)
+
+
 ## Loads `slot`, from its most recent valid backup if the file is damaged.
 func load(slot: String, options: Dictionary = {}) -> UpsaveResult:
 	return upsave.load_or_recover(path(slot), options)
 
 
-## Deletes the file of `slot` and its backups.
+## Deletes the file of `slot` and its backups, waiting for pending background saves first.
 func delete(slot: String) -> void:
+	upsave.flush()
 	var own := RegEx.create_from_string(
 		"^%s(\\.bak\\d+|\\.v\\d+\\.bak|\\.(key\\d+|large)\\.bak2?|\\.tmp)?$" % _escape(path(slot).get_file())
 	)
