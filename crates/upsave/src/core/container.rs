@@ -472,16 +472,10 @@ pub(crate) fn is_save(bytes: &[u8], limits: &Limits) -> bool {
     if bytes.starts_with(&MAGIC) {
         return true;
     }
-    #[derive(Deserialize)]
-    struct Root {
-        #[serde(rename = "upsave")]
-        _upsave: IgnoredAny,
-    }
     let is_json = |text: &[u8]| {
         text.trim_ascii_start().starts_with(b"{")
-            && match serde_json::from_slice::<Root>(text) {
-                Ok(_) => true,
-                Err(e) if e.is_data() => false,
+            && match serde_json::from_slice::<BTreeMap<String, IgnoredAny>>(text) {
+                Ok(root) => root.contains_key("upsave"),
                 // Damaged: where the name is cannot be told.
                 Err(_) => text.windows(8).any(|w| w == b"\"upsave\""),
             }
