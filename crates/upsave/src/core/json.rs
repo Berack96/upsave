@@ -9,20 +9,70 @@ use serde::ser::{Error as _, SerializeMap};
 use serde::{Serialize, Serializer};
 use serde_json::value::RawValue;
 
-use super::value::{Fail, Step, components, float_of, key_order, named, nest, spend};
+use super::value::{
+    Fail, Step, check_key, check_signed, check_unsigned, components, float_of, key_order, mismatch,
+    named, nest, spend,
+};
 use crate::{Field, Limits, Result, Schema, Type, TypeDef, Value};
 
-/// A value already checked against its type by `encode_value`.
+/// Dynamic value validated against its schema and bounded by a memory budget while serializing.
 pub(super) struct Typed<'a> {
-    pub schema: &'a Schema,
-    pub ty: &'a Type,
-    pub value: &'a Value,
+    schema: &'a Schema,
+    ty: &'a Type,
+    value: &'a Value,
+    depth: usize,
+    budget: &'a Cell<usize>,
+    too_large: &'a Cell<bool>,
+}
+
+impl<'a> Typed<'a> {
+    pub(super) fn root(
+        schema: &'a Schema,
+        value: &'a Value,
+        budget: &'a Cell<usize>,
+        too_large: &'a Cell<bool>,
+    ) -> Self {
+        Typed {
+            schema,
+            ty: &schema.root,
+            value,
+            depth: 0,
+            budget,
+            too_large,
+        }
+    }
+
+    fn child(&self, ty: &'a Type, value: &'a Value, depth: usize) -> Self {
+        Typed {
+            schema: self.schema,
+            ty,
+            value,
+            depth,
+            budget: self.budget,
+            too_large: self.too_large,
+        }
+    }
+
+    fn spend<E: serde::ser::Error>(&self, bytes: usize) -> std::result::Result<(), E> {
+        match self.budget.get().checked_sub(bytes) {
+            Some(left) => {
+                self.budget.set(left);
+                Ok(())
+            }
+            None => {
+                self.too_large.set(true);
+                Err(E::custom("the values take too much memory"))
+            }
+        }
+    }
 }
 
 impl Serialize for Typed<'_> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        let schema = self.schema;
-        let typed = |ty, value| Typed { schema, ty, value };
+        let depth = nest(self.ty, self.depth).map_err(|f| S::Error::custom(f.message()))?;
+        if !matches!(self.ty, Type::Option(_)) || matches!(self.value, Value::Null) {
+            self.spend(size_of::<Value>())?;
+        }
         // `serde_json` would write `null`, which does not load.
         let finite = |f: f64| match f.is_finite() {
             true => Ok(f),
@@ -30,62 +80,112 @@ impl Serialize for Typed<'_> {
                 "JSON cannot hold an infinite or NaN number",
             )),
         };
+        let unsigned = |max| {
+            check_unsigned(self.ty, self.value, max).map_err(|f| S::Error::custom(f.message()))
+        };
+        let signed = |min, max| {
+            check_signed(self.ty, self.value, min, max).map_err(|f| S::Error::custom(f.message()))
+        };
+        let float = || {
+            float_of(self.value)
+                .ok_or_else(|| S::Error::custom(mismatch(self.ty, self.value).message()))
+        };
         match (self.ty, self.value) {
-            (_, Value::Null) => s.serialize_none(),
-            (Type::Option(inner), value) => typed(inner, value).serialize(s),
+            (Type::Option(_), Value::Null) => s.serialize_none(),
+            (Type::Option(inner), value) => self.child(inner, value, depth).serialize(s),
+            (Type::Bool, Value::Bool(b)) => s.serialize_bool(*b),
+            (Type::U8, _) => s.serialize_u64(unsigned(u8::MAX as u64)?),
+            (Type::U16, _) => s.serialize_u64(unsigned(u16::MAX as u64)?),
+            (Type::U32, _) => s.serialize_u64(unsigned(u32::MAX as u64)?),
+            (Type::U64, _) => s.serialize_u64(unsigned(u64::MAX)?),
+            (Type::I8, _) => s.serialize_i64(signed(i8::MIN as i64, i8::MAX as i64)?),
+            (Type::I16, _) => s.serialize_i64(signed(i16::MIN as i64, i16::MAX as i64)?),
+            (Type::I32, _) => s.serialize_i64(signed(i32::MIN as i64, i32::MAX as i64)?),
+            (Type::I64, _) => s.serialize_i64(signed(i64::MIN, i64::MAX)?),
             // Rounded first: a large `f64` becomes infinite.
-            (Type::F32, value) => {
-                let f = float_of(value).unwrap_or(f64::NAN) as f32;
+            (Type::F32, _) => {
+                let f = float()? as f32;
                 finite(f.into())?;
                 s.serialize_f32(f)
             }
-            (Type::F64, value) => s.serialize_f64(finite(float_of(value).unwrap_or(f64::NAN))?),
-            (_, Value::Bool(b)) => s.serialize_bool(*b),
-            (_, Value::Int(i)) => s.serialize_i64(*i),
-            (_, Value::UInt(u)) => s.serialize_u64(*u),
-            (_, Value::String(text)) => s.serialize_str(text),
-            (Type::List(inner), Value::List(items)) => {
-                s.collect_seq(items.iter().map(|item| typed(inner, item)))
+            (Type::F64, _) => s.serialize_f64(finite(float()?)?),
+            (Type::String | Type::StringName, Value::String(text)) => {
+                self.spend(text.len())?;
+                s.serialize_str(text)
             }
-            // The components of a Godot value type.
-            (_, Value::List(items)) => {
-                s.collect_seq(items.iter().map(|item| typed(&Type::F32, item)))
+            (_, Value::List(items)) if components(self.ty) == Some(items.len()) => {
+                s.collect_seq(items.iter().map(|item| self.child(&Type::F32, item, depth)))
+            }
+            (Type::List(inner), Value::List(items)) => {
+                s.collect_seq(items.iter().map(|item| self.child(inner, item, depth)))
             }
             (Type::Map(key_ty, value_ty), Value::Map(entries)) => {
-                let mut sorted: Vec<_> = entries.iter().collect();
-                sorted.sort_by(|a, b| key_order(&a.0, &b.0));
-                s.collect_map(
-                    sorted
-                        .into_iter()
-                        .map(|(k, v)| (typed(key_ty, k), typed(value_ty, v))),
-                )
-            }
-            (Type::Ref(name), value) => {
-                let def = schema.types.get(name);
-                match (def, value) {
-                    (Some(TypeDef::Struct(fields)), Value::Struct(values)) => Fields {
-                        schema,
-                        fields,
-                        values,
+                for (i, (k, _)) in entries.iter().enumerate() {
+                    check_key(key_ty, k)
+                        .map_err(|f| S::Error::custom(f.at(format!("key {i}")).message()))?;
+                }
+                if entries
+                    .windows(2)
+                    .all(|w| key_order(&w[0].0, &w[1].0).is_lt())
+                {
+                    s.collect_map(entries.iter().map(|(k, v)| {
+                        (self.child(key_ty, k, depth), self.child(value_ty, v, depth))
+                    }))
+                } else {
+                    let mut sorted: Vec<_> = entries.iter().collect();
+                    sorted.sort_by(|a, b| key_order(&a.0, &b.0));
+                    if sorted
+                        .windows(2)
+                        .any(|w| key_order(&w[0].0, &w[1].0).is_eq())
+                    {
+                        return Err(S::Error::custom("the same key twice"));
                     }
-                    .serialize(s),
-                    (Some(TypeDef::Enum(variants)), Value::Enum { variant, fields }) => {
-                        match variants.iter().find(|v| &v.name == variant) {
-                            Some(v) if !v.fields.is_empty() => {
-                                let content = Fields {
-                                    schema,
-                                    fields: &v.fields,
-                                    values: fields,
-                                };
-                                s.collect_map([(variant, content)])
-                            }
-                            _ => s.serialize_str(variant),
-                        }
-                    }
-                    _ => Err(S::Error::custom(format!("expected {name}"))),
+                    s.collect_map(sorted.into_iter().map(|(k, v)| {
+                        (self.child(key_ty, k, depth), self.child(value_ty, v, depth))
+                    }))
                 }
             }
-            (ty, _) => Err(S::Error::custom(format!("expected {ty:?}"))),
+            (Type::Ref(name), value) => {
+                let def = named(self.schema, name).map_err(|f| S::Error::custom(f.message()))?;
+                match (def, value) {
+                    (TypeDef::Struct(fields), Value::Struct(values)) => Fields {
+                        schema: self.schema,
+                        fields,
+                        values,
+                        depth,
+                        budget: self.budget,
+                        too_large: self.too_large,
+                    }
+                    .serialize(s),
+                    (TypeDef::Enum(variants), Value::Enum { variant, fields }) => {
+                        let Some(v) = variants.iter().find(|v| &v.name == variant) else {
+                            return Err(S::Error::custom(format!(
+                                "{name} has no variant {variant}"
+                            )));
+                        };
+                        if v.fields.is_empty() {
+                            if let Some(extra) = fields.keys().next() {
+                                return Err(S::Error::custom(format!(
+                                    "{variant}: unknown field {extra}"
+                                )));
+                            }
+                            s.serialize_str(variant)
+                        } else {
+                            let content = Fields {
+                                schema: self.schema,
+                                fields: &v.fields,
+                                values: fields,
+                                depth,
+                                budget: self.budget,
+                                too_large: self.too_large,
+                            };
+                            s.collect_map([(variant, content)])
+                        }
+                    }
+                    _ => Err(S::Error::custom(mismatch(self.ty, value).message())),
+                }
+            }
+            (ty, value) => Err(S::Error::custom(mismatch(ty, value).message())),
         }
     }
 }
@@ -95,6 +195,9 @@ struct Fields<'a> {
     schema: &'a Schema,
     fields: &'a [Field],
     values: &'a BTreeMap<String, Value>,
+    depth: usize,
+    budget: &'a Cell<usize>,
+    too_large: &'a Cell<bool>,
 }
 
 /// Whether the fields are the ones of a Rust tuple, which `serde` writes without names.
@@ -104,18 +207,41 @@ fn is_tuple(fields: &[Field]) -> bool {
 
 impl<'a> Serialize for Fields<'a> {
     fn serialize<S: Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        let typed = |field: &'a Field| Typed {
-            schema: self.schema,
-            ty: &field.ty,
-            value: &self.values[&field.name],
+        if self.values.len() > self.fields.len()
+            && let Some(extra) = self
+                .values
+                .keys()
+                .find(|k| !self.fields.iter().any(|f| &f.name == *k))
+        {
+            return Err(S::Error::custom(format!("unknown field {extra}")));
+        }
+        let get = |field: &'a Field| -> std::result::Result<Typed<'a>, S::Error> {
+            let Some(value) = self.values.get(&field.name) else {
+                return Err(S::Error::custom(format!("missing field {}", field.name)));
+            };
+            Ok(Typed {
+                schema: self.schema,
+                ty: &field.ty,
+                value,
+                depth: self.depth,
+                budget: self.budget,
+                too_large: self.too_large,
+            })
         };
         match self.fields {
-            [only] if is_tuple(self.fields) => typed(only).serialize(s),
-            fields if is_tuple(fields) => s.collect_seq(fields.iter().map(typed)),
+            [only] if is_tuple(self.fields) => get(only)?.serialize(s),
+            fields if is_tuple(fields) => {
+                use serde::ser::SerializeSeq;
+                let mut seq = s.serialize_seq(Some(fields.len()))?;
+                for field in fields {
+                    seq.serialize_element(&get(field)?)?;
+                }
+                seq.end()
+            }
             fields => {
                 let mut map = s.serialize_map(Some(fields.len()))?;
                 for field in fields {
-                    map.serialize_entry(&field.name, &typed(field))
+                    map.serialize_entry(&field.name, &get(field)?)
                         .map_err(|e| S::Error::custom(format!("{}: {e}", field.name)))?;
                 }
                 map.end()

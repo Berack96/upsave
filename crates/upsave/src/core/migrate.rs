@@ -1,5 +1,6 @@
 //! Chain of migrations on dynamic values, applied on load.
 
+use std::cell::Cell;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use super::container::{decode_payload, encode_payload, encode_text, is_save};
 #[cfg(feature = "encrypt")]
 use super::container::{decode_payload_encrypted, encode_payload_encrypted, serialize};
 use super::json::{Typed, decode_json};
-use super::value::memory;
+use super::value::encode_value_checked;
 #[cfg(feature = "encrypt")]
 use crate::KeyRing;
 use crate::{
@@ -147,10 +148,25 @@ pub fn encode_dynamic_with(
     migrations: &Migrations,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let (header, payload, typed) = latest(value, format, compression, migrations, limits)?;
+    let (header, schema) = latest_header(format, compression, migrations)?;
     match format {
-        Format::Json => encode_text(&typed, meta, &header, limits, usize::MAX),
-        _ => encode_payload(&payload, meta, &header, limits),
+        Format::Json => {
+            let budget = Cell::new(limits.max_payload);
+            let too_large = Cell::new(false);
+            let typed = Typed::root(schema, value, &budget, &too_large);
+            encode_text(&typed, meta, &header, limits, usize::MAX).map_err(|e| {
+                match too_large.get() {
+                    true => Error::PayloadTooLarge {
+                        limit: limits.max_payload,
+                    },
+                    false => e,
+                }
+            })
+        }
+        _ => {
+            let payload = encode_value_checked(schema, value, limits.max_payload)?;
+            encode_payload(&payload, meta, &header, limits)
+        }
     }
 }
 
@@ -165,25 +181,33 @@ pub fn encode_dynamic_encrypted(
     keys: &KeyRing,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let (header, payload, typed) = latest(value, format, compression, migrations, limits)?;
+    let (header, schema) = latest_header(format, compression, migrations)?;
     match format {
         Format::Json => {
-            let payload = serialize(format, &typed)?;
+            let budget = Cell::new(limits.max_payload);
+            let too_large = Cell::new(false);
+            let typed = Typed::root(schema, value, &budget, &too_large);
+            let payload = serialize(format, &typed).map_err(|e| match too_large.get() {
+                true => Error::PayloadTooLarge {
+                    limit: limits.max_payload,
+                },
+                false => e,
+            })?;
             encode_payload_encrypted(&payload, meta, &header, keys, limits)
         }
-        _ => encode_payload_encrypted(&payload, meta, &header, keys, limits),
+        _ => {
+            let payload = encode_value_checked(schema, value, limits.max_payload)?;
+            encode_payload_encrypted(&payload, meta, &header, keys, limits)
+        }
     }
 }
 
-/// `value` checked against the schema of the latest version and the memory limit of loading it: the
-/// header of its file, its binary payload, and `value` as `serde` can write it in the other formats.
-fn latest<'a>(
-    value: &'a Value,
+/// Header and latest schema of `migrations` for a dynamic save in `format`.
+fn latest_header(
     format: Format,
     compression: Compression,
-    migrations: &'a Migrations,
-    limits: &Limits,
-) -> Result<(Header, Vec<u8>, Typed<'a>)> {
+    migrations: &Migrations,
+) -> Result<(Header, &Schema)> {
     if !matches!(format, Format::Binary | Format::Json) {
         return Err(Error::UnsupportedContainer);
     }
@@ -197,17 +221,7 @@ fn latest<'a>(
         schema_version: latest,
         schema_hash: schema.hash(),
     };
-    let payload = encode_value(schema, value)?;
-    let limit = limits.max_payload;
-    if memory(value) > limit {
-        return Err(Error::PayloadTooLarge { limit });
-    }
-    let typed = Typed {
-        schema,
-        ty: &schema.root,
-        value,
-    };
-    Ok((header, payload, typed))
+    Ok((header, schema))
 }
 
 /// Decodes a file of any known version and brings its value to the latest one.

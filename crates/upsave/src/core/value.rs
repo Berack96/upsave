@@ -34,7 +34,26 @@ pub enum Value {
 /// Encodes `value` as the root type of `schema`, checking that it matches.
 pub fn encode_value(schema: &Schema, value: &Value) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    encode(schema, &schema.root, value, 0, &mut out).map_err(|f| Error::Encode(f.message()))?;
+    let mut budget = usize::MAX;
+    encode(schema, &schema.root, value, 0, &mut out, &mut budget)
+        .map_err(|f| Error::Encode(f.message()))?;
+    Ok(out)
+}
+
+/// `encode_value` while bounding the decoded value memory by `limit`.
+pub(super) fn encode_value_checked(
+    schema: &Schema,
+    value: &Value,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut budget = limit;
+    encode(schema, &schema.root, value, 0, &mut out, &mut budget).map_err(|f| {
+        match f.too_large {
+            true => Error::PayloadTooLarge { limit },
+            false => Error::Encode(f.message()),
+        }
+    })?;
     Ok(out)
 }
 
@@ -105,7 +124,7 @@ impl Fail {
         self
     }
 
-    fn message(mut self) -> String {
+    pub(super) fn message(mut self) -> String {
         if self.path.is_empty() {
             return self.message;
         }
@@ -131,6 +150,7 @@ pub(super) fn spend(budget: &mut usize, bytes: usize) -> Step {
 pub(super) type Step<T = ()> = std::result::Result<T, Fail>;
 
 /// The memory the readers count for `value`, already checked against its type.
+#[cfg(test)]
 pub(super) fn memory(value: &Value) -> usize {
     let inner = match value {
         Value::String(text) => text.len(),
@@ -142,7 +162,7 @@ pub(super) fn memory(value: &Value) -> usize {
     size_of::<Value>() + inner
 }
 
-fn mismatch(ty: &Type, value: &Value) -> Fail {
+pub(super) fn mismatch(ty: &Type, value: &Value) -> Fail {
     let kind = match value {
         Value::Null => "null",
         Value::Bool(_) => "bool",
@@ -157,18 +177,52 @@ fn mismatch(ty: &Type, value: &Value) -> Fail {
     Fail::new(format!("expected {ty:?}, got {kind}"))
 }
 
-fn encode(schema: &Schema, ty: &Type, value: &Value, depth: usize, out: &mut Vec<u8>) -> Step {
-    let depth = nest(ty, depth)?;
-    let unsigned = |max: u64| match *value {
+pub(super) fn check_unsigned(ty: &Type, value: &Value, max: u64) -> Step<u64> {
+    match *value {
         Value::Int(i) if i >= 0 && i as u64 <= max => Ok(i as u64),
         Value::UInt(u) if u <= max => Ok(u),
         _ => Err(mismatch(ty, value)),
-    };
-    let signed = |min: i64, max: i64| match *value {
+    }
+}
+
+pub(super) fn check_signed(ty: &Type, value: &Value, min: i64, max: i64) -> Step<i64> {
+    match *value {
         Value::Int(i) if (min..=max).contains(&i) => Ok(i),
         Value::UInt(u) if u <= max as u64 => Ok(u as i64),
         _ => Err(mismatch(ty, value)),
-    };
+    }
+}
+
+/// Checks that `value` matches a map key type (`bool`, integer, or `string`) without encoding it.
+pub(super) fn check_key(ty: &Type, value: &Value) -> Step {
+    match (ty, value) {
+        (Type::Bool, Value::Bool(_)) | (Type::String, Value::String(_)) => Ok(()),
+        (Type::U8, _) => check_unsigned(ty, value, u8::MAX as u64).map(|_| ()),
+        (Type::U16, _) => check_unsigned(ty, value, u16::MAX as u64).map(|_| ()),
+        (Type::U32, _) => check_unsigned(ty, value, u32::MAX as u64).map(|_| ()),
+        (Type::U64, _) => check_unsigned(ty, value, u64::MAX).map(|_| ()),
+        (Type::I8, _) => check_signed(ty, value, i8::MIN as i64, i8::MAX as i64).map(|_| ()),
+        (Type::I16, _) => check_signed(ty, value, i16::MIN as i64, i16::MAX as i64).map(|_| ()),
+        (Type::I32, _) => check_signed(ty, value, i32::MIN as i64, i32::MAX as i64).map(|_| ()),
+        (Type::I64, _) => check_signed(ty, value, i64::MIN, i64::MAX).map(|_| ()),
+        _ => Err(mismatch(ty, value)),
+    }
+}
+
+fn encode(
+    schema: &Schema,
+    ty: &Type,
+    value: &Value,
+    depth: usize,
+    out: &mut Vec<u8>,
+    budget: &mut usize,
+) -> Step {
+    let depth = nest(ty, depth)?;
+    if !matches!(ty, Type::Option(_)) || matches!(value, Value::Null) {
+        spend(budget, size_of::<Value>())?;
+    }
+    let unsigned = |max: u64| check_unsigned(ty, value, max);
+    let signed = |min: i64, max: i64| check_signed(ty, value, min, max);
     let float = || float_of(value).ok_or_else(|| mismatch(ty, value));
     match (ty, value) {
         (Type::Bool, Value::Bool(b)) => out.push(*b as u8),
@@ -183,10 +237,12 @@ fn encode(schema: &Schema, ty: &Type, value: &Value, depth: usize, out: &mut Vec
         (Type::F32, _) => out.extend_from_slice(&(float()? as f32).to_le_bytes()),
         (Type::F64, _) => out.extend_from_slice(&float()?.to_le_bytes()),
         (Type::String | Type::StringName, Value::String(s)) => {
+            spend(budget, s.len())?;
             varint(s.len() as u64, out);
             out.extend_from_slice(s.as_bytes());
         }
         (_, Value::List(items)) if components(ty) == Some(items.len()) => {
+            spend(budget, items.len() * size_of::<Value>())?;
             for (i, item) in items.iter().enumerate() {
                 let f =
                     float_of(item).ok_or_else(|| mismatch(&Type::F32, item).at(i.to_string()))?;
@@ -196,45 +252,27 @@ fn encode(schema: &Schema, ty: &Type, value: &Value, depth: usize, out: &mut Vec
         (Type::Option(_), Value::Null) => out.push(0),
         (Type::Option(inner), _) => {
             out.push(1);
-            encode(schema, inner, value, depth, out)?;
+            encode(schema, inner, value, depth, out, budget)?;
         }
         (Type::List(inner), Value::List(items)) => {
             varint(items.len() as u64, out);
             for (i, item) in items.iter().enumerate() {
-                encode(schema, inner, item, depth, out).map_err(|f| f.at(i.to_string()))?;
+                encode(schema, inner, item, depth, out, budget).map_err(|f| f.at(i.to_string()))?;
             }
         }
         (Type::Map(key_ty, value_ty), Value::Map(entries)) => {
-            // Keys checked before sorting, so that `key_order` only compares keys of one kind.
-            let mut scratch = Vec::new();
-            for (i, (k, _)) in entries.iter().enumerate() {
-                encode(schema, key_ty, k, depth, &mut scratch)
-                    .map_err(|f| f.at(format!("key {i}")))?;
-            }
-            let mut sorted: Vec<_> = entries.iter().collect();
-            sorted.sort_by(|a, b| key_order(&a.0, &b.0));
-            if sorted
-                .windows(2)
-                .any(|w| key_order(&w[0].0, &w[1].0).is_eq())
-            {
-                return Err(Fail::new("the same key twice"));
-            }
-            varint(sorted.len() as u64, out);
-            for (i, (k, v)) in sorted.into_iter().enumerate() {
-                encode(schema, key_ty, k, depth, out).map_err(|f| f.at(format!("key {i}")))?;
-                encode(schema, value_ty, v, depth, out).map_err(|f| f.at(i.to_string()))?;
-            }
+            encode_map(schema, key_ty, value_ty, entries, depth, out, budget)?
         }
         (Type::Ref(name), _) => match (named(schema, name)?, value) {
             (TypeDef::Struct(fields), Value::Struct(values)) => {
-                encode_fields(schema, fields, values, depth, out)?
+                encode_fields(schema, fields, values, depth, out, budget)?
             }
             (TypeDef::Enum(variants), Value::Enum { variant, fields }) => {
                 let Some(index) = variants.iter().position(|v| &v.name == variant) else {
                     return Err(Fail::new(format!("{name} has no variant {variant}")));
                 };
                 varint(index as u64, out);
-                encode_fields(schema, &variants[index].fields, fields, depth, out)
+                encode_fields(schema, &variants[index].fields, fields, depth, out, budget)
                     .map_err(|f| f.at(variant.clone()))?;
             }
             _ => return Err(mismatch(ty, value)),
@@ -263,16 +301,58 @@ pub(super) fn components(ty: &Type) -> Option<usize> {
     }
 }
 
+#[inline(never)]
+fn encode_map(
+    schema: &Schema,
+    key_ty: &Type,
+    value_ty: &Type,
+    entries: &[(Value, Value)],
+    depth: usize,
+    out: &mut Vec<u8>,
+    budget: &mut usize,
+) -> Step {
+    // Keys checked before sorting, so that `key_order` only compares keys of one kind.
+    for (i, (k, _)) in entries.iter().enumerate() {
+        check_key(key_ty, k).map_err(|f| f.at(format!("key {i}")))?;
+    }
+    varint(entries.len() as u64, out);
+    if entries
+        .windows(2)
+        .all(|w| key_order(&w[0].0, &w[1].0).is_lt())
+    {
+        for (i, (k, v)) in entries.iter().enumerate() {
+            encode(schema, key_ty, k, depth, out, budget).map_err(|f| f.at(format!("key {i}")))?;
+            encode(schema, value_ty, v, depth, out, budget).map_err(|f| f.at(i.to_string()))?;
+        }
+        return Ok(());
+    }
+    let mut sorted: Vec<_> = entries.iter().collect();
+    sorted.sort_by(|a, b| key_order(&a.0, &b.0));
+    if sorted
+        .windows(2)
+        .any(|w| key_order(&w[0].0, &w[1].0).is_eq())
+    {
+        return Err(Fail::new("the same key twice"));
+    }
+    for (i, (k, v)) in sorted.into_iter().enumerate() {
+        encode(schema, key_ty, k, depth, out, budget).map_err(|f| f.at(format!("key {i}")))?;
+        encode(schema, value_ty, v, depth, out, budget).map_err(|f| f.at(i.to_string()))?;
+    }
+    Ok(())
+}
+
 fn encode_fields(
     schema: &Schema,
     fields: &[Field],
     values: &BTreeMap<String, Value>,
     depth: usize,
     out: &mut Vec<u8>,
+    budget: &mut usize,
 ) -> Step {
-    if let Some(extra) = values
-        .keys()
-        .find(|k| !fields.iter().any(|f| &f.name == *k))
+    if values.len() > fields.len()
+        && let Some(extra) = values
+            .keys()
+            .find(|k| !fields.iter().any(|f| &f.name == *k))
     {
         return Err(Fail::new(format!("unknown field {extra}")));
     }
@@ -280,7 +360,8 @@ fn encode_fields(
         let Some(value) = values.get(&field.name) else {
             return Err(Fail::new(format!("missing field {}", field.name)));
         };
-        encode(schema, &field.ty, value, depth, out).map_err(|f| f.at(field.name.clone()))?;
+        encode(schema, &field.ty, value, depth, out, budget)
+            .map_err(|f| f.at(field.name.clone()))?;
     }
     Ok(())
 }
