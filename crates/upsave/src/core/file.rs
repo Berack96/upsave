@@ -79,16 +79,18 @@ fn rotate(
         check,
         |file| file.write_all(bytes),
         |from, to| fs::rename(from, to),
+        sync_parent,
     )
 }
 
-/// `rotate` with injectable write and rename steps so tests can interrupt each stage.
+/// `rotate` with injectable write, rename and sync steps so tests can interrupt each stage.
 fn rotate_with(
     path: &Path,
     backups: u32,
     check: impl Fn(&[u8]) -> Result<bool>,
     write: impl FnOnce(&mut File) -> io::Result<()>,
     mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    mut sync: impl FnMut(&Path) -> io::Result<()>,
 ) -> Result<()> {
     // Stage and sync both the new save and the backup copy before committing main.
     let tmp = stage_temp(path, write)?;
@@ -112,7 +114,6 @@ fn rotate_with(
             }
         }
         rename(&tmp, path)?;
-        sync_parent(path)?;
         Ok(())
     })();
     if commit.is_err() {
@@ -122,9 +123,11 @@ fn rotate_with(
         }
         return commit;
     }
-    if let Some(bak_tmp) = bak1_tmp {
+    let commit_sync = sync(path);
+    // Main is already replaced: always place the staged backup and never delete it unplaced.
+    let rotated = if let Some(bak_tmp) = bak1_tmp {
         let bak1 = backup_path(path, 1);
-        let rotated = (|| -> io::Result<()> {
+        (|| -> io::Result<()> {
             for n in (1..backups).rev() {
                 match rename(&backup_path(path, n), &backup_path(path, n + 1)) {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -132,15 +135,17 @@ fn rotate_with(
                 }
             }
             rename(&bak_tmp, &bak1)?;
-            sync_parent(&bak1)
-        })();
-        if let Err(err) = rotated {
-            let _ = fs::remove_file(&bak_tmp);
-            return Err(Error::Io(io::Error::new(
-                err.kind(),
-                format!("save was written, but backups were not rotated: {err}"),
-            )));
-        }
+            sync(&bak1)
+        })()
+    } else {
+        Ok(())
+    };
+    commit_sync?;
+    if let Err(err) = rotated {
+        return Err(Error::Io(io::Error::new(
+            err.kind(),
+            format!("save was written, but backups were not rotated: {err}"),
+        )));
     }
     Ok(())
 }
@@ -345,6 +350,7 @@ mod tests {
                 |b| verify_with(b, &Limits::default()),
                 interrupted,
                 |from, to| fs::rename(from, to),
+                sync_parent,
             );
             assert!(matches!(err, Err(Error::Io(_))));
         }
@@ -388,19 +394,25 @@ mod tests {
                     step += 1;
                     fs::rename(from, to)
                 },
+                sync_parent,
             );
             let Err(Error::Io(io_err)) = err else {
                 panic!("step {fail_at}: expected io error");
             };
             assert!(!temp_path(&path).exists());
-            assert!(!temp_path(&backup_path(&path, 1)).exists());
 
             if fail_at == 0 {
+                assert!(!temp_path(&backup_path(&path, 1)).exists());
                 // Failed before commit: main and all backups are byte-identical (4 versions kept).
                 for (p, bytes) in &before {
                     assert_eq!(&fs::read(p).unwrap(), bytes, "step 0 changed {p:?}");
                 }
             } else {
+                // Main was replaced: unplaced staged copy of previous main is never deleted.
+                assert_eq!(
+                    fs::read(temp_path(&backup_path(&path, 1))).unwrap(),
+                    before[0].1
+                );
                 // Failed during post-commit rotation: error states save was written, main is new.
                 assert!(
                     io_err.to_string().contains("save was written"),
@@ -425,5 +437,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn sync_error_after_commit_still_rotates_previous_main_to_bak1() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slot1.sav");
+        for n in 1..=4 {
+            write_with_backups(&path, &encoded_save(n), 3).unwrap();
+        }
+        let prev_main = fs::read(&path).unwrap();
+        let next = encoded_save(5);
+        let mut syncs = 0;
+        let err = rotate_with(
+            &path,
+            3,
+            |b| verify_with(b, &Limits::default()),
+            |file| file.write_all(&next),
+            |from, to| fs::rename(from, to),
+            |p| {
+                syncs += 1;
+                if syncs == 1 {
+                    return Err(io::Error::other("parent sync failed"));
+                }
+                sync_parent(p)
+            },
+        );
+        assert!(matches!(err, Err(Error::Io(_))), "expected sync error");
+        assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), prev_main);
+        assert!(!temp_path(&backup_path(&path, 1)).exists());
     }
 }
