@@ -4,10 +4,11 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::container::{decode_payload, encode_payload, is_save, serialize};
+use super::container::{decode_payload, encode_payload, is_save};
 #[cfg(feature = "encrypt")]
 use super::container::{decode_payload_encrypted, encode_payload_encrypted};
 use super::json::{Typed, decode_json};
+use super::value::memory;
 #[cfg(feature = "encrypt")]
 use crate::KeyRing;
 use crate::{
@@ -194,14 +195,14 @@ fn latest<'a>(
         schema_hash: schema.hash(),
     };
     let payload = encode_value(schema, value)?;
+    let limit = limits.max_payload;
+    if memory(value) > limit {
+        return Err(Error::PayloadTooLarge { limit });
+    }
     let typed = Typed {
         schema,
         ty: &schema.root,
         value,
-    };
-    match format {
-        Format::Json => decode_json(schema, &serialize(format, &typed)?, limits)?,
-        _ => decode_value_with(schema, &payload, limits)?,
     };
     Ok((header, payload, typed))
 }

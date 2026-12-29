@@ -373,3 +373,62 @@ impl Reader<'_> {
         Ok(values)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::value::memory;
+    use super::*;
+    use crate::{Error, decode_value_with, encode_value};
+
+    /// Writing counts the memory of a value without reading it back: the count must be the same.
+    #[test]
+    fn memory_is_what_the_readers_count() {
+        let schema = Schema::from_json(
+            r#"{"root":{"ref":"All"},"types":{
+                "All":{"struct":[
+                    {"name":"flag","type":"bool"}, {"name":"int","type":"i64"},
+                    {"name":"float","type":"f64"}, {"name":"text","type":"string"},
+                    {"name":"color","type":"color"}, {"name":"none","type":{"option":"u8"}},
+                    {"name":"some","type":{"option":{"ref":"Empty"}}},
+                    {"name":"names","type":{"map":["string",{"list":"string_name"}]}},
+                    {"name":"ids","type":{"map":["u32","vector2"]}},
+                    {"name":"empties","type":{"list":{"ref":"Empty"}}},
+                    {"name":"choices","type":{"list":{"ref":"Choice"}}}
+                ]},
+                "Empty":{"struct":[]},
+                "Choice":{"enum":[
+                    {"name":"Unit","fields":[]},
+                    {"name":"One","fields":[{"name":"0","type":{"list":"u8"}}]},
+                    {"name":"Two","fields":[{"name":"0","type":"u8"},{"name":"1","type":"string"}]},
+                    {"name":"Named","fields":[{"name":"at","type":"vector3"}]}
+                ]}
+            }}"#,
+        )
+        .unwrap();
+        let json = r#"{
+            "flag":true, "int":-5, "float":0.1, "text":"Città 🐈", "color":[0,0.5,1,1],
+            "none":null, "some":{}, "names":{"a":[],"bb":["x","yy"]}, "ids":{"1":[1,2],"30":[3,4]},
+            "empties":[{},{},{}],
+            "choices":["Unit",{"One":[1,2,3]},{"Two":[5,"five"]},{"Named":{"at":[1,2,3]}}]
+        }"#;
+        let value = decode_json(&schema, json.as_bytes(), &Limits::default()).unwrap();
+        let bytes = encode_value(&schema, &value).unwrap();
+        let exact = Limits {
+            max_payload: memory(&value),
+        };
+        let less = Limits {
+            max_payload: memory(&value) - 1,
+        };
+        assert_eq!(
+            decode_json(&schema, json.as_bytes(), &exact).unwrap(),
+            value
+        );
+        assert_eq!(decode_value_with(&schema, &bytes, &exact).unwrap(), value);
+        for result in [
+            decode_json(&schema, json.as_bytes(), &less),
+            decode_value_with(&schema, &bytes, &less),
+        ] {
+            assert!(matches!(result, Err(Error::PayloadTooLarge { .. })));
+        }
+    }
+}

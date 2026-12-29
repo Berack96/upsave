@@ -130,6 +130,18 @@ pub(super) fn spend(budget: &mut usize, bytes: usize) -> Step {
 
 pub(super) type Step<T = ()> = std::result::Result<T, Fail>;
 
+/// The memory the readers count for `value`, already checked against its type.
+pub(super) fn memory(value: &Value) -> usize {
+    let inner = match value {
+        Value::String(text) => text.len(),
+        Value::List(items) => items.iter().map(memory).sum(),
+        Value::Map(entries) => entries.iter().map(|(k, v)| memory(k) + memory(v)).sum(),
+        Value::Struct(fields) | Value::Enum { fields, .. } => fields.values().map(memory).sum(),
+        _ => 0,
+    };
+    size_of::<Value>() + inner
+}
+
 fn mismatch(ty: &Type, value: &Value) -> Fail {
     let kind = match value {
         Value::Null => "null",
@@ -425,7 +437,8 @@ impl Reader<'_> {
                 _ => return Err(Fail::new("option tag other than 0 or 1")),
             },
             Type::List(inner) => {
-                let len = self.len()?;
+                // Empty structs take no bytes: only the budget bounds how many they are.
+                let len = self.varint(u64::MAX)?;
                 let mut items = Vec::new();
                 for i in 0..len {
                     items.push(

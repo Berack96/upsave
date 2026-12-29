@@ -533,7 +533,7 @@ impl Format {
     }
 }
 
-pub(crate) fn serialize<T: Serialize>(format: Format, value: &T) -> Result<Vec<u8>> {
+fn serialize<T: Serialize>(format: Format, value: &T) -> Result<Vec<u8>> {
     let bytes = match format {
         Format::Binary => postcard::to_stdvec(value).map_err(|e| e.to_string()),
         Format::Json => serde_json::to_vec_pretty(value).map_err(|e| e.to_string()),
