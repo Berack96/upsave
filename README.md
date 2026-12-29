@@ -117,16 +117,17 @@ var result := kit.load("user://slot1.sav", {})  # ERR_DECRYPT_FAILED if the key 
 ```gdscript
 var kit := Upsave.new()
 kit.migrations = load("res://upsave/migrations/index.tres")
-var result: UpsaveResult = await kit.save_async("user://slot1.sav", data, {"slot_name": "Slot 1"}).finished
+var result: UpsaveResult = await kit.save_async("user://slot1.sav", data, {"slot_name": "Slot 1"}).wait()
 if result.error != Upsave.OK:
     push_error("Save failed: %s" % result.message)
 ```
 
 - `save_async` snapshots `data` and `meta` on the main thread, so mutating them afterward does not affect the save. The worker thread never touches Godot objects.
 - Each pending background save keeps its snapshot in memory until it finishes writing to disk.
-- Each `SaveRequest` stores its outcome in `result` and emits `finished(result)` once on the main thread after `save_async` returns, including on snapshot or I/O errors. Pending requests are kept alive until delivery even if `kit` or the request handle is dropped; if a save fails with no listener connected to `finished`, the error is logged with `push_error`.
+- `await request.wait()` always yields the `UpsaveResult` on the main thread, whether the save is still pending or already finished, including on snapshot or I/O errors; once finished, the outcome is also readable on the read-only `result` property. Pending requests are kept alive until delivery even if `kit` or the request handle is dropped; if a save fails and nobody awaited or connected to it, the error is logged with `push_error`.
 - Consecutive `save_async` calls run in FIFO order on a single worker thread: backups rotate cleanly, the newest save wins, and each request gets its own result.
-- Every synchronous file operation (`save`, `load`, `load_or_recover`, `read_meta`, `save_meta`, `verify`, `migrate_folder`, `SaveSlots.list`, `SaveSlots.delete`) waits for all pending background saves before running. `flush()` waits globally for all pending saves and delivers their `finished` signals; `is_saving()` reports whether any background save is still pending.
+- Calling `save` or `save_async` from inside a migration callback is refused with `ERR_ENCODE` so a migration rewrite cannot overwrite it.
+- Every synchronous file operation (`save`, `load`, `load_or_recover`, `read_meta`, `save_meta`, `verify`, `migrate_folder`, `SaveSlots.list`, `SaveSlots.delete`) waits for all pending background saves before running. `flush()` waits globally for all pending saves and delivers their results; `is_saving()` reports whether any background save is still pending.
 - Without a `SceneTree` (or if the worker thread cannot start), `save_async` falls back to saving synchronously while still delivering the result through the returned `SaveRequest`.
 - If the game closes while background saves are queued or running, shutdown finishes the queue on disk and logs any undelivered errors.
 

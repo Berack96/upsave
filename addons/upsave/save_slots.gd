@@ -50,7 +50,7 @@ func save(slot: String, data: SaveData, meta: Dictionary = {}) -> UpsaveResult:
 
 
 ## Saves `data` in `slot` on a background thread, creating the folder if needed.
-## Returns a `SaveRequest` whose `finished(result)` signal emits once on the main thread.
+## Returns a `SaveRequest`; use `await request.wait()` to get the `UpsaveResult`.
 func save_async(slot: String, data: SaveData, meta: Dictionary = {}) -> SaveRequest:
 	DirAccess.make_dir_recursive_absolute(folder)
 	return upsave.save_async(path(slot), data, meta)

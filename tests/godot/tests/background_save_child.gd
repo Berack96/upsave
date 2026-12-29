@@ -38,26 +38,32 @@ func _run() -> void:
 			push_error("result was set before completion")
 			quit(3)
 			return
-		var res: UpsaveResult = await req.finished
+		var res: UpsaveResult = await req.wait()
 		if res.error != Upsave.OK or req.result != res or kit.is_saving():
 			push_error("first await failed: %s" % res.message)
 			quit(3)
 			return
-		# Snapshot error also emits asynchronously on a frame so `await` never hangs.
+		# Awaiting `wait()` on an already-completed request returns immediately.
+		var again: UpsaveResult = await req.wait()
+		if again != res:
+			push_error("second await on completed request returned wrong result")
+			quit(3)
+			return
+		# Snapshot error also delivers asynchronously on a frame so `await` never hangs.
 		kit.backups = -1
 		var err_req: SaveRequest = kit.save_async(path, data, {})
-		var err_res: UpsaveResult = await err_req.finished
+		var err_res: UpsaveResult = await err_req.wait()
 		if err_res.error != Upsave.ERR_ENCODE or err_req.result != err_res or kit.is_saving():
 			push_error("error await failed: %s" % err_res.error)
 			quit(4)
 			return
-		# Overlapping awaits on the same slot: each request gets its own result.
+		# Overlapping awaits on the same slot: each request gets its own result, even if already done.
 		kit.backups = 3
 		var r1: SaveRequest = kit.save_async(path, data, {})
 		kit.backups = -1
 		var r2: SaveRequest = kit.save_async(path, data, {})
-		var out1: UpsaveResult = await r1.finished
-		var out2: UpsaveResult = await r2.finished
+		var out1: UpsaveResult = await r1.wait()
+		var out2: UpsaveResult = await r2.wait()
 		if out1.error != Upsave.OK or out2.error != Upsave.ERR_ENCODE:
 			push_error("overlapping awaits wrong: %d, %d" % [out1.error, out2.error])
 			quit(5)

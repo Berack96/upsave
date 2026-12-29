@@ -277,11 +277,82 @@ func test_reentrant_finished_handler() -> void:
 	done()
 
 
+func test_saving_inside_migration_callback_is_refused() -> void:
+	var target := dir.path_join("mig_reentrant.sav")
+	var v1 := Chain.new().kit(1)
+	var old := OldPlayer.new()
+	old.name = "Ada"
+	old.hp = 10
+	old.legacy_score = 1
+	check_eq(v1.save(target, old, {}).error, Upsave.OK, "save v1")
+
+	var mig_script := GDScript.new()
+	mig_script.source_code = (
+		"extends SaveMigration\n"
+		+ "var kit: Upsave\n"
+		+ "var target: String\n"
+		+ "var payload: SaveData\n"
+		+ "var sync_res: UpsaveResult\n"
+		+ "var async_req: SaveRequest\n"
+		+ "func migrate(old: Dictionary) -> Dictionary:\n"
+		+ "\tsync_res = kit.save(target, payload, {})\n"
+		+ "\tasync_req = kit.save_async(target, payload, {})\n"
+		+ "\told[\"inventory\"] = []\n"
+		+ "\treturn old\n"
+	)
+	mig_script.reload()
+
+	var base_chain := Chain.new().chain(3)
+	var custom_m2: SaveMigration = mig_script.new()
+	custom_m2.version = 2
+	custom_m2.name = "reentrant"
+	custom_m2.schema = base_chain.migrations[1].schema
+	var v3 := Upsave.new()
+	v3.migrations = SaveMigrations.new()
+	v3.migrations.migrations = [base_chain.migrations[0], custom_m2, base_chain.migrations[2]] as Array[SaveMigration]
+	custom_m2.kit = v3
+	custom_m2.target = target
+	custom_m2.payload = player(99)
+
+	var loaded := v3.load(target, {"allow_destructive": true, "rewrite": true})
+	v3.flush()
+	check_eq(loaded.error, Upsave.OK, "load succeeds: %s" % loaded.message)
+	if loaded.data != null:
+		check_eq(loaded.data.hp, 10, "migrated hp preserved")
+	check(custom_m2.sync_res != null and custom_m2.sync_res.error == Upsave.ERR_ENCODE, "sync save refused")
+	check(custom_m2.sync_res != null and "migration" in custom_m2.sync_res.message.to_lower(), "sync error names migration")
+	check(custom_m2.async_req != null and custom_m2.async_req.result != null, "async req finished")
+	if custom_m2.async_req != null and custom_m2.async_req.result != null:
+		check_eq(custom_m2.async_req.result.error, Upsave.ERR_ENCODE, "async save refused")
+		check("migration" in custom_m2.async_req.result.message.to_lower(), "async error names migration")
+	# Saving works again once migration finishes.
+	check_eq(v3.save(target, player(77), {}).error, Upsave.OK, "save works after migration")
+	# Break cycle before finishing.
+	custom_m2.kit = null
+	custom_m2.payload = null
+	custom_m2.sync_res = null
+	custom_m2.async_req = null
+	done()
+
+
+func test_request_wait_completed_and_readonly_surface() -> void:
+	var u := kit()
+	var req := u.save_async(dir.path_join("wait_done.sav"), player(31), {})
+	check(not req.has_method("_poll"), "_poll is not exposed")
+	check(not req.has_method("set_result"), "result has no setter")
+	check(req.wait() is Signal, "wait returns Signal while pending")
+	u.flush()
+	var res: UpsaveResult = await req.wait()
+	check(res != null and res == req.result, "await wait() on completed request continues at once")
+	check_eq(res.error, Upsave.OK, "completed request ok")
+	done()
+
+
 func test_frame_delivery_unobserved_error_quit_and_no_scenetree() -> void:
 	var project := ProjectSettings.globalize_path("res://")
 	var godot := OS.get_executable_path()
 
-	# 1. `await req.finished` + overlapping awaits delivered via SceneTree.process_frame.
+	# 1. `await req.wait()` (pending and completed) + overlapping awaits delivered via SceneTree.process_frame.
 	var await_path := ProjectSettings.globalize_path(dir.path_join("await.sav"))
 	var out_await: Array = []
 	var code_await := OS.execute(
