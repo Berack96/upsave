@@ -1,9 +1,11 @@
 //! Container, formats, digests, encryption and migration engine of upsave.
 
+mod base64;
 mod canonical;
 mod container;
 mod diff;
 mod error;
+mod exact;
 mod file;
 mod frozen;
 mod json;

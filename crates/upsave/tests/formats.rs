@@ -82,6 +82,13 @@ fn json(compression: Compression) -> Vec<u8> {
     encode(&state(), &meta(), &header(Format::Json, compression)).unwrap()
 }
 
+/// A document whose strings have no spaces but the one of the slot name.
+fn without_spacing(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<String>()
+        .replacen("Game1", "Game 1", 1)
+}
+
 #[test]
 fn default_format_is_binary() {
     assert_eq!(Format::default(), Format::Binary);
@@ -134,7 +141,7 @@ fn uncompressed_json_is_readable_in_a_text_editor() {
     let text = String::from_utf8(json(Compression::None)).unwrap();
     assert!(text.lines().count() > 10, "one value per line:\n{text}");
     let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(doc["upsave"]["container_version"], 1);
+    assert_eq!(doc["upsave"]["container_version"], 2);
     assert_eq!(doc["upsave"]["format"], 1);
     assert_eq!(doc["upsave"]["schema_version"], 0x0203);
     assert_eq!(
@@ -142,6 +149,7 @@ fn uncompressed_json_is_readable_in_a_text_editor() {
         "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
     );
     assert_eq!(doc["meta"]["slot_name"], "Game 1");
+    assert_eq!(doc["meta"]["screenshot"], "AQIDBA==");
     assert_eq!(doc["data"]["name"], "Ada");
     assert_eq!(doc["data"]["pet"]["Cat"]["lives"], 9);
 }
@@ -167,7 +175,8 @@ fn edited_text_gives_digest_mismatch() {
         ("\"Ada\"", "\"Bob\""),
         ("\"Game 1\"", "\"Game 2\""),
         ("\"schema_version\": 515", "\"schema_version\": 514"),
-        ("\"container_version\": 1", "\"container_version\": 3"),
+        ("\"container_version\": 2", "\"container_version\": 1"),
+        ("\"container_version\": 2", "\"container_version\": 3"),
         ("\"format\": 1", "\"format\": 2"),
         ("\"a0a1", "\"b0a1"),
     ];
@@ -184,9 +193,10 @@ fn edited_text_gives_digest_mismatch() {
 
 #[test]
 fn reformatted_text_still_loads() {
-    let doc: serde_json::Value = serde_json::from_slice(&json(Compression::None)).unwrap();
-    let compact = serde_json::to_vec(&doc).unwrap();
-    assert_eq!(decode::<State>(&compact).unwrap().value, state());
+    let text = String::from_utf8(json(Compression::None)).unwrap();
+    let compact = without_spacing(&text);
+    assert!(compact.len() < text.len());
+    assert_eq!(decode::<State>(compact.as_bytes()).unwrap().value, state());
 }
 
 #[cfg(feature = "ron")]
@@ -239,18 +249,26 @@ fn value_the_format_cannot_hold_gives_encode_error() {
 
 #[test]
 fn text_with_another_version_or_format_is_unsupported() {
-    let doc: serde_json::Value = serde_json::from_slice(&json(Compression::None)).unwrap();
-    for (field, value) in [("container_version", 2), ("format", 0)] {
-        let mut altered = doc.clone();
-        altered["upsave"][field] = value.into();
-        altered["upsave"].as_object_mut().unwrap().remove("digest");
-        let digest = xxhash_rust::xxh3::xxh3_64(&serde_json::to_vec(&altered).unwrap());
-        altered["upsave"]["digest"] = format!("{digest:016x}").into();
-        let result = decode::<State>(&serde_json::to_vec(&altered).unwrap());
-        assert!(
-            matches!(result, Err(Error::UnsupportedContainer)),
-            "{field}: {result:?}"
-        );
+    let text = without_spacing(&String::from_utf8(json(Compression::None)).unwrap());
+    let at = text.find("\"digest\":\"").unwrap() + "\"digest\":\"".len();
+    let without_digest = [&text[..at], &text[at + 16..]].concat();
+    for (from, to) in [
+        ("\"container_version\":2", "\"container_version\":2"),
+        ("\"container_version\":2", "\"container_version\":3"),
+        ("\"container_version\":2", "\"container_version\":0"),
+        ("\"format\":1", "\"format\":0"),
+    ] {
+        let altered = without_digest.replacen(from, to, 1);
+        let digest = xxhash_rust::xxh3::xxh3_64(altered.as_bytes());
+        let altered = format!("{}{digest:016x}{}", &altered[..at], &altered[at..]);
+        let result = decode::<State>(altered.as_bytes());
+        match from == to {
+            true => assert_eq!(altered, text),
+            false => assert!(
+                matches!(result, Err(Error::UnsupportedContainer)),
+                "{to}: {result:?}"
+            ),
+        }
     }
 }
 

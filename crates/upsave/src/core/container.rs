@@ -15,10 +15,15 @@ use chacha20poly1305::aead::{Aead, Generate, Payload};
 use chacha20poly1305::{Key, KeyInit, XChaCha20Poly1305, XNonce};
 
 use super::canonical::canonical_json;
+use super::{base64, exact};
 use crate::{Error, Result};
 
 pub const MAGIC: [u8; 4] = *b"UPSV";
 pub const CONTAINER_VERSION: u8 = 1;
+/// `container_version` of the JSON documents written; version 1 is read too.
+const JSON_VERSION: u8 = 2;
+/// Nesting that `serde_json` reads, the document included.
+const JSON_DEPTH: usize = 127;
 pub const HEADER_LEN: usize = 58;
 
 /// Compression of the payload.
@@ -90,7 +95,7 @@ pub fn encode_with<T: Serialize>(
     limits: &Limits,
 ) -> Result<Vec<u8>> {
     if header.format.is_text() {
-        return encode_text(value, meta, header, limits);
+        return encode_text(value, meta, header, limits, JSON_DEPTH);
     }
     encode_payload(&serialize(header.format, value)?, meta, header, limits)
 }
@@ -192,16 +197,16 @@ fn replace_meta_text(bytes: &[u8], meta: &Meta, limits: &Limits) -> Result<Vec<u
         #[cfg(feature = "ron")]
         Format::Ron => {
             let data = decode_text::<Box<ron::value::RawValue>>(bytes, limits)?.value;
-            encode_text(&data, meta, &header, limits)
+            encode_text(&data, meta, &header, limits, usize::MAX)
         }
         #[cfg(feature = "toml")]
         Format::Toml => {
             let data = decode_text::<toml::Value>(bytes, limits)?.value;
-            encode_text(&data, meta, &header, limits)
+            encode_text(&data, meta, &header, limits, usize::MAX)
         }
         _ => {
             let data = decode_text::<Box<serde_json::value::RawValue>>(bytes, limits)?.value;
-            encode_text(&data, meta, &header, limits)
+            encode_text(&data, meta, &header, limits, usize::MAX)
         }
     }
 }
@@ -260,6 +265,9 @@ pub fn encode_encrypted_with<T: Serialize>(
     limits: &Limits,
 ) -> Result<Vec<u8>> {
     let payload = serialize(header.format, value)?;
+    if header.format == Format::Json {
+        check_nesting(&payload, JSON_DEPTH)?;
+    }
     encode_payload_encrypted(&payload, meta, header, keys, limits)
 }
 
@@ -454,8 +462,8 @@ fn decode_json_payload(bytes: &[u8], limits: &Limits) -> Result<(Header, Meta, V
     if header.format != Format::Json {
         return Err(Error::UnsupportedContainer);
     }
-    let doc: Document<Box<serde_json::value::RawValue>> = deserialize(header.format, &text)?;
-    Ok((header, doc.meta, doc.data.get().as_bytes().to_vec()))
+    let (meta, data) = document::<Box<serde_json::value::RawValue>>(header.format, &text)?;
+    Ok((header, meta, data.get().as_bytes().to_vec()))
 }
 
 /// Whether `bytes` are a save `decode_payload` can read, maybe damaged: a container or a JSON
@@ -533,7 +541,7 @@ impl Format {
     }
 }
 
-fn serialize<T: Serialize>(format: Format, value: &T) -> Result<Vec<u8>> {
+pub(crate) fn serialize<T: Serialize>(format: Format, value: &T) -> Result<Vec<u8>> {
     let bytes = match format {
         Format::Binary => postcard::to_stdvec(value).map_err(|e| e.to_string()),
         Format::Json => serde_json::to_vec_pretty(value).map_err(|e| e.to_string()),
@@ -554,7 +562,7 @@ fn serialize<T: Serialize>(format: Format, value: &T) -> Result<Vec<u8>> {
 fn deserialize<T: DeserializeOwned>(format: Format, bytes: &[u8]) -> Result<T> {
     let value = match format {
         Format::Binary => postcard::from_bytes(bytes).map_err(|e| e.to_string()),
-        Format::Json => serde_json::from_slice(bytes).map_err(|e| e.to_string()),
+        Format::Json => exact::from_slice(bytes).map_err(|e| e.to_string()),
         #[cfg(feature = "ron")]
         Format::Ron => ron::de::from_bytes(bytes).map_err(|e| e.to_string()),
         #[cfg(feature = "msgpack")]
@@ -577,48 +585,109 @@ struct TextHeader {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Document<T> {
+struct Document<M, T> {
     upsave: TextHeader,
-    meta: Meta,
+    meta: M,
     data: T,
 }
 
-fn encode_text<T: Serialize>(
+/// `Meta` in a JSON document, with the screenshot in base64.
+#[derive(Serialize, Deserialize)]
+struct JsonMeta(#[serde(with = "JsonMetaFields")] Meta);
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Meta")]
+struct JsonMetaFields {
+    slot_name: String,
+    saved_at: u64,
+    play_time_secs: u64,
+    fields: BTreeMap<String, String>,
+    #[serde(with = "base64")]
+    screenshot: Option<Vec<u8>>,
+}
+
+/// The metadata and the data of a text document.
+fn document<T: DeserializeOwned>(format: Format, text: &[u8]) -> Result<(Meta, T)> {
+    if format == Format::Json {
+        let doc: Document<JsonMeta, T> = deserialize(format, text)?;
+        return Ok((doc.meta.0, doc.data));
+    }
+    let doc: Document<Meta, T> = deserialize(format, text)?;
+    Ok((doc.meta, doc.data))
+}
+
+/// Rejects the JSON nested more than `max` levels, which `serde_json` would not read.
+fn check_nesting(json: &[u8], max: usize) -> Result<()> {
+    let (mut depth, mut quoted, mut escaped) = (0, false, false);
+    for byte in json {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => quoted = !quoted,
+            b'[' | b'{' if !quoted => depth += 1,
+            b']' | b'}' if !quoted => depth -= 1,
+            _ => {}
+        }
+        if depth > max {
+            let message = format!("JSON holds at most {max} levels of nesting");
+            return Err(Error::Encode(message));
+        }
+    }
+    Ok(())
+}
+
+/// `max_depth` bounds the nesting of a JSON document: the readers of dynamic values have no limit.
+pub(crate) fn encode_text<T: Serialize>(
     value: &T,
     meta: &Meta,
     header: &Header,
     limits: &Limits,
+    max_depth: usize,
 ) -> Result<Vec<u8>> {
-    let mut doc = Document {
-        upsave: TextHeader {
-            container_version: CONTAINER_VERSION,
-            format: header.format.code(),
+    let format = header.format;
+    let json = format == Format::Json;
+    let write = |digest: String| {
+        let upsave = TextHeader {
+            container_version: if json {
+                JSON_VERSION
+            } else {
+                CONTAINER_VERSION
+            },
+            format: format.code(),
             schema_version: header.schema_version,
             schema_hash: header
                 .schema_hash
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect(),
-            digest: String::new(),
-        },
-        meta: meta.clone(),
-        data: value,
+            digest,
+        };
+        let (meta, data) = (meta.clone(), value);
+        match json {
+            true => {
+                let meta = JsonMeta(meta);
+                serialize(format, &Document { upsave, meta, data })
+            }
+            false => serialize(format, &Document { upsave, meta, data }),
+        }
     };
-    let (_, canonical) = canonical(header.format, &serialize(header.format, &doc)?)
-        .map_err(|e| Error::Encode(e.to_string()))?;
-    doc.upsave.digest = format!("{:016x}", xxh3_64(&canonical));
-    let text = serialize(header.format, &doc)?;
+    let text = write(String::new())?;
+    if json {
+        check_nesting(&text, max_depth)?;
+    }
+    let (_, canonical) = canonical(format, &text).map_err(|e| Error::Encode(e.to_string()))?;
+    let text = write(format!("{:016x}", xxh3_64(&canonical)))?;
     compress(header.compression, &text, limits.max_payload)
 }
 
 /// Decompresses a text file if needed, verifies its digest and decodes it.
 fn decode_text<T: DeserializeOwned>(bytes: &[u8], limits: &Limits) -> Result<Loaded<T>> {
     let (header, text) = open_text(bytes, limits)?;
-    let doc: Document<T> = deserialize(header.format, &text)?;
+    let (meta, value) = document(header.format, &text)?;
     Ok(Loaded {
         header,
-        meta: doc.meta,
-        value: doc.data,
+        meta,
+        value,
     })
 }
 
@@ -653,7 +722,11 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
     if upsave.digest != format!("{:016x}", xxh3_64(&canonical)) {
         return Err(Error::DigestMismatch);
     }
-    if upsave.container_version != CONTAINER_VERSION || upsave.format != format.code() {
+    let latest = match format {
+        Format::Json => JSON_VERSION,
+        _ => CONTAINER_VERSION,
+    };
+    if !(1..=latest).contains(&upsave.container_version) || upsave.format != format.code() {
         return Err(Error::UnsupportedContainer);
     }
     let schema_hash = parse_hash(&upsave.schema_hash).ok_or(Error::HeaderCorrupted)?;
@@ -667,17 +740,24 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
 }
 
 /// The `upsave` object of a text document and the canonical text of the document without the
-/// digest, which the digest covers: compact JSON with sorted keys, or for RON the text without
-/// spacing.
+/// digest, which the digest covers: for JSON and RON the text without spacing, for TOML and
+/// version 1 of JSON compact JSON with sorted keys.
 fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
     if format == Format::Json {
         #[derive(Deserialize)]
         struct Head {
             upsave: TextHeader,
         }
-        let canonical = canonical_json(text).map_err(|_| Error::DigestMismatch)?;
-        let head: Head = serde_json::from_slice(text).map_err(|_| Error::WrongMagic)?;
-        return Ok((head.upsave, canonical));
+        let Head { upsave } = serde_json::from_slice(text).map_err(|e| match e.is_data() {
+            true => Error::WrongMagic,
+            false => Error::DigestMismatch,
+        })?;
+        // The versions after the last one too: they are told from a damaged file by their digest.
+        let canonical = match upsave.container_version {
+            1 => canonical_json(text).map_err(|_| Error::DigestMismatch)?,
+            _ => without_digest(text, &upsave.digest)?,
+        };
+        return Ok((upsave, canonical));
     }
     let doc: Result<serde_json::Value> = match format {
         #[cfg(feature = "ron")]
@@ -694,35 +774,44 @@ fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
     // RON read without its types drops struct and variant names, which its own text keeps.
     #[cfg(feature = "ron")]
     if format == Format::Ron {
-        let digest = format!("\"{}\"", header.digest);
-        let text = without_spacing(std::str::from_utf8(text).map_err(|_| Error::DigestMismatch)?);
-        return Ok((header, text.replacen(&digest, "\"\"", 1).into_bytes()));
+        let canonical = without_digest(text, &header.digest)?;
+        return Ok((header, canonical));
     }
     upsave.as_object_mut().map(|u| u.remove("digest"));
     let canonical = serde_json::to_vec(&doc).map_err(|e| Error::Encode(e.to_string()))?;
     Ok((header, canonical))
 }
 
+/// The JSON or RON document `text` without spacing and with an empty string for `digest`.
+fn without_digest(text: &[u8], digest: &str) -> Result<Vec<u8>> {
+    let text = std::str::from_utf8(text).map_err(|_| Error::DigestMismatch)?;
+    let mut canonical = without_spacing(text);
+    if let Some(at) = canonical.find(&format!("\"{digest}\"")) {
+        canonical.replace_range(at + 1..at + 1 + digest.len(), "");
+    }
+    Ok(canonical.into_bytes())
+}
+
 /// `text` without the whitespace outside strings and chars.
-#[cfg(feature = "ron")]
 fn without_spacing(text: &str) -> String {
     let (mut quote, mut escaped) = (None, false);
-    text.chars()
-        .filter(|&c| {
-            let Some(open) = quote else {
-                quote = Some(c).filter(|c| matches!(c, '"' | '\''));
-                return !c.is_whitespace();
-            };
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == open {
-                quote = None;
-            }
-            true
-        })
-        .collect()
+    // Allocated once: growing would take twice the memory.
+    let mut out = String::with_capacity(text.len());
+    out.extend(text.chars().filter(|&c| {
+        let Some(open) = quote else {
+            quote = Some(c).filter(|c| matches!(c, '"' | '\''));
+            return !c.is_whitespace();
+        };
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == open {
+            quote = None;
+        }
+        true
+    }));
+    out
 }
 
 fn parse_hash(hex: &str) -> Option<[u8; 16]> {
