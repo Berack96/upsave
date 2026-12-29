@@ -1,8 +1,9 @@
 //! Container v1: 58-byte header, metadata in clear, compressed payload; or, for the text
 //! formats, a text document with the same fields.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::ops::Range;
 
 use lz4_flex::frame::{FrameDecoder, FrameEncoder};
@@ -347,7 +348,13 @@ fn open<'a>(bytes: &'a [u8], keys: &KeyRing) -> Result<(Header, &'a [u8], Vec<u8
 /// header and the metadata as associated data.
 #[cfg(feature = "encrypt")]
 fn seal(header: &Header, meta: &Meta, payload: &[u8], keys: &KeyRing) -> Result<Vec<u8>> {
-    let mut bytes = head(header, meta, FLAG_ENCRYPTED, keys.current)?;
+    let mut bytes = head(
+        header,
+        meta,
+        FLAG_ENCRYPTED,
+        keys.current,
+        payload.len() + 16,
+    )?;
     let aad = [&bytes[..30], &bytes[HEADER_LEN..]].concat();
     let nonce = XNonce::try_generate().map_err(|e| Error::Encode(e.to_string()))?;
     let payload = keys
@@ -379,11 +386,11 @@ pub fn verify_with(bytes: &[u8], limits: &Limits) -> Result<bool> {
             Err(Error::DecryptFailed) => Ok(false),
             result => {
                 let (header, _, payload) = result?;
-                decompress(header.compression, payload, limits.max_payload).map(|_| true)
+                verify_decompressed(header.compression, payload, limits.max_payload).map(|()| true)
             }
         }
     } else {
-        decode_text::<IgnoredAny>(bytes, limits).map(|_| true)
+        verify_text(bytes, limits).map(|()| true)
     }
 }
 
@@ -405,7 +412,7 @@ pub(crate) fn verify_encrypted(bytes: &[u8], keys: &KeyRing, limits: &Limits) ->
         Err(Error::DecryptFailed) => Ok(false),
         result => {
             let (header, _, payload) = result?;
-            decompress(header.compression, &payload, limits.max_payload).map(|_| true)
+            verify_decompressed(header.compression, &payload, limits.max_payload).map(|()| true)
         }
     }
 }
@@ -417,8 +424,8 @@ pub(crate) fn encode_payload(
     header: &Header,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let payload = compress(header.compression, payload, limits.max_payload)?;
-    assemble(header, meta, &payload)
+    let compressed = compress_cow(header.compression, payload, limits.max_payload)?;
+    assemble(header, meta, &compressed)
 }
 
 /// Verifies a file and returns its header, metadata and decompressed payload: of a JSON
@@ -440,8 +447,8 @@ pub(crate) fn encode_payload_encrypted(
     keys: &KeyRing,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let payload = compress(header.compression, payload, limits.max_payload)?;
-    seal(header, meta, &payload, keys)
+    let compressed = compress_cow(header.compression, payload, limits.max_payload)?;
+    seal(header, meta, &compressed, keys)
 }
 
 /// `decode_payload` that also reads the containers encrypted with one of `keys`.
@@ -739,21 +746,35 @@ fn text_compression(bytes: &[u8]) -> Result<Compression> {
 }
 
 /// Decompresses a text file if needed and verifies its digest.
-fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
+fn open_text<'a>(bytes: &'a [u8], limits: &Limits) -> Result<(Header, Cow<'a, [u8]>)> {
     let compression = text_compression(bytes)?;
-    let text = decompress(compression, bytes, limits.max_payload).map_err(|e| match e {
+    let text = decompress_cow(compression, bytes, limits.max_payload).map_err(|e| match e {
         Error::Decode(_) => Error::DigestMismatch,
         e => e,
     })?;
-    let format = match text.iter().find(|b| !b.is_ascii_whitespace()) {
-        Some(b'{') => Format::Json,
-        #[cfg(feature = "ron")]
-        Some(b'(') => Format::Ron,
-        #[cfg(feature = "toml")]
-        Some(b'[') => Format::Toml,
-        _ => return Err(Error::WrongMagic),
-    };
+    let format = text_format(&text)?;
     let (upsave, hash) = canonical(format, &text)?;
+    let header = check_text_header(format, compression, &upsave, hash)?;
+    Ok((header, text))
+}
+
+fn text_format(text: &[u8]) -> Result<Format> {
+    match text.iter().find(|b| !b.is_ascii_whitespace()) {
+        Some(b'{') => Ok(Format::Json),
+        #[cfg(feature = "ron")]
+        Some(b'(') => Ok(Format::Ron),
+        #[cfg(feature = "toml")]
+        Some(b'[') => Ok(Format::Toml),
+        _ => Err(Error::WrongMagic),
+    }
+}
+
+fn check_text_header(
+    format: Format,
+    compression: Compression,
+    upsave: &TextHeader,
+    hash: u64,
+) -> Result<Header> {
     // First: a damaged version or format is a corrupted file, not one of another version.
     if upsave.digest != format!("{hash:016x}") {
         return Err(Error::DigestMismatch);
@@ -766,13 +787,121 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
         return Err(Error::UnsupportedContainer);
     }
     let schema_hash = parse_hash(&upsave.schema_hash).ok_or(Error::HeaderCorrupted)?;
-    let header = Header {
+    Ok(Header {
         format,
         compression,
         schema_version: upsave.schema_version,
         schema_hash,
+    })
+}
+
+/// Verifies a text document like `decode_text::<IgnoredAny>`, parsing JSON once instead of twice.
+fn verify_text(bytes: &[u8], limits: &Limits) -> Result<()> {
+    let compression = text_compression(bytes)?;
+    let text = decompress_cow(compression, bytes, limits.max_payload).map_err(|e| match e {
+        Error::Decode(_) => Error::DigestMismatch,
+        e => e,
+    })?;
+    let format = text_format(&text)?;
+    if format != Format::Json {
+        let (upsave, hash) = canonical(format, &text)?;
+        let header = check_text_header(format, compression, &upsave, hash)?;
+        document::<IgnoredAny>(header.format, &text)?;
+        return Ok(());
+    }
+    let root = parse_json_root(&text)?;
+    let hash = match root.upsave.container_version {
+        1 => xxh3_64(&canonical_json(&text).map_err(|_| Error::DigestMismatch)?),
+        _ => without_digest_hash(&text, &root.upsave.digest)?,
     };
-    Ok((header, text))
+    check_text_header(Format::Json, compression, &root.upsave, hash)?;
+    if root.duplicate_key || !root.has_data {
+        return Err(Error::Decode("invalid document".into()));
+    }
+    let Some(meta) = root.meta else {
+        return Err(Error::Decode("missing field `meta`".into()));
+    };
+    serde_json::from_slice::<JsonMeta>(meta.get().as_bytes())
+        .map_err(|e| Error::Decode(e.to_string()))?;
+    Ok(())
+}
+
+struct JsonRoot<'a> {
+    upsave: TextHeader,
+    meta: Option<&'a serde_json::value::RawValue>,
+    has_data: bool,
+    duplicate_key: bool,
+}
+
+fn parse_json_root(text: &[u8]) -> Result<JsonRoot<'_>> {
+    struct RootVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for RootVisitor {
+        type Value = JsonRoot<'de>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON document")
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            use serde::de::Error as _;
+            let (mut upsave, mut meta, mut has_data, mut duplicate_key) =
+                (None, None, false, false);
+            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                match key.as_ref() {
+                    "upsave" => {
+                        if upsave.is_some() {
+                            return Err(A::Error::duplicate_field("upsave"));
+                        }
+                        upsave = Some(map.next_value::<TextHeader>()?);
+                    }
+                    "meta" => {
+                        if meta.is_some() {
+                            duplicate_key = true;
+                            map.next_value::<IgnoredAny>()?;
+                        } else {
+                            meta = Some(map.next_value::<&'de serde_json::value::RawValue>()?);
+                        }
+                    }
+                    "data" => {
+                        if has_data {
+                            duplicate_key = true;
+                        }
+                        has_data = true;
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                    _ => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            let upsave = upsave.ok_or_else(|| A::Error::missing_field("upsave"))?;
+            Ok(JsonRoot {
+                upsave,
+                meta,
+                has_data,
+                duplicate_key,
+            })
+        }
+    }
+
+    struct Root<'a>(JsonRoot<'a>);
+
+    impl<'de> Deserialize<'de> for Root<'de> {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            d.deserialize_map(RootVisitor).map(Root)
+        }
+    }
+
+    serde_json::from_slice::<Root>(text)
+        .map(|r| r.0)
+        .map_err(|e| match e.is_data() {
+            true => Error::WrongMagic,
+            false => Error::DigestMismatch,
+        })
 }
 
 /// The `upsave` object of a text document and the xxh3-64 of its canonical text without the
@@ -1011,20 +1140,21 @@ impl Compression {
 }
 
 fn assemble(header: &Header, meta: &Meta, payload: &[u8]) -> Result<Vec<u8>> {
-    let mut bytes = head(header, meta, 0, 0)?;
+    let mut bytes = head(header, meta, 0, 0, payload.len())?;
     bytes.extend_from_slice(payload);
     let digest = xxh3_64(&bytes[HEADER_LEN..]);
     bytes[30..38].copy_from_slice(&digest.to_le_bytes());
     Ok(with_crc(bytes))
 }
 
-/// Header and metadata of a container, without digest or nonce and `header_crc`.
-fn head(header: &Header, meta: &Meta, flags: u8, key_id: u8) -> Result<Vec<u8>> {
+/// Header and metadata of a container, without digest or nonce and `header_crc`, preallocated for
+/// `extra` trailing payload bytes.
+fn head(header: &Header, meta: &Meta, flags: u8, key_id: u8, extra: usize) -> Result<Vec<u8>> {
     let meta = postcard::to_stdvec(meta).map_err(|e| Error::Encode(e.to_string()))?;
     let meta_len = u32::try_from(meta.len())
         .map_err(|_| Error::Encode("metadata larger than 4 GiB".into()))?;
 
-    let mut bytes = Vec::with_capacity(HEADER_LEN + meta.len());
+    let mut bytes = Vec::with_capacity(HEADER_LEN + meta.len() + extra);
     bytes.extend_from_slice(&MAGIC);
     bytes.push(CONTAINER_VERSION);
     bytes.push(header.compression.code() | flags);
@@ -1107,6 +1237,22 @@ fn compress_owned(compression: Compression, payload: Vec<u8>, limit: usize) -> R
     }
 }
 
+/// Rejects the payloads `decompress` would reject with the same `limit`, borrowing `payload` when
+/// uncompressed.
+fn compress_cow<'a>(
+    compression: Compression,
+    payload: &'a [u8],
+    limit: usize,
+) -> Result<Cow<'a, [u8]>> {
+    if payload.len() > limit {
+        return Err(Error::PayloadTooLarge { limit });
+    }
+    match compression {
+        Compression::None => Ok(Cow::Borrowed(payload)),
+        _ => compress(compression, payload, limit).map(Cow::Owned),
+    }
+}
+
 /// Rejects the payloads `decompress` would reject with the same `limit`.
 fn compress(compression: Compression, payload: &[u8], limit: usize) -> Result<Vec<u8>> {
     if payload.len() > limit {
@@ -1121,6 +1267,51 @@ fn compress(compression: Compression, payload: &[u8], limit: usize) -> Result<Ve
         }
         #[cfg(feature = "zstd")]
         Compression::Small => Ok(zstd::encode_all(payload, 0)?),
+    }
+}
+
+fn decompress_cow<'a>(
+    compression: Compression,
+    payload: &'a [u8],
+    limit: usize,
+) -> Result<Cow<'a, [u8]>> {
+    match compression {
+        Compression::None if payload.len() > limit => Err(Error::PayloadTooLarge { limit }),
+        Compression::None => Ok(Cow::Borrowed(payload)),
+        _ => decompress(compression, payload, limit).map(Cow::Owned),
+    }
+}
+
+/// Checks that `payload` decompresses within `limit` without retaining the uncompressed bytes.
+fn verify_decompressed(compression: Compression, payload: &[u8], limit: usize) -> Result<()> {
+    match compression {
+        Compression::None if payload.len() > limit => Err(Error::PayloadTooLarge { limit }),
+        Compression::None => Ok(()),
+        Compression::Fast => drain_limited(FrameDecoder::new(payload), limit),
+        #[cfg(feature = "zstd")]
+        Compression::Small => {
+            let decoder = zstd::Decoder::with_buffer(payload);
+            drain_limited(decoder.map_err(|e| Error::Decode(e.to_string()))?, limit)
+        }
+    }
+}
+
+fn drain_limited(mut reader: impl Read, limit: usize) -> Result<()> {
+    let mut buf = [0u8; 16 * 1024];
+    let mut total = 0usize;
+    loop {
+        let max_read = (limit - total).saturating_add(1).min(buf.len());
+        match reader.read(&mut buf[..max_read]) {
+            Ok(0) => return Ok(()),
+            Ok(n) => {
+                total += n;
+                if total > limit {
+                    return Err(Error::PayloadTooLarge { limit });
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(Error::Decode(e.to_string())),
+        }
     }
 }
 
