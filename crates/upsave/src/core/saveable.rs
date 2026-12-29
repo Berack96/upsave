@@ -7,9 +7,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::container::encode_payload;
+use super::value::check_value;
 use crate::{
     Compression, Error, Format, Header, Limits, LoadOptions, Loaded, Meta, Migrations, Result,
-    Schema, Type, TypeDef, Value, decode_dynamic, decode_value_with, encode_value, load_dynamic,
+    Schema, Type, TypeDef, Value, decode_dynamic, encode_value, load_dynamic,
 };
 
 /// A Rust type that describes its schema: implemented by `#[derive(Saveable)]` for structs and
@@ -124,7 +125,7 @@ pub fn encode_saveable_with<T: Saveable + Serialize>(
     };
     let payload = postcard::to_stdvec(value).map_err(|e| Error::Encode(e.to_string()))?;
     // Loading goes through `Value`, whose memory counts against the limits too.
-    decode_value_with(schema, &payload, limits)?;
+    check_value(schema, &payload, limits)?;
     encode_payload(&payload, meta, &header, limits)
 }
 
