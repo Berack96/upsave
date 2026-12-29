@@ -3,11 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
+use std::ops::Range;
 
 use lz4_flex::frame::{FrameDecoder, FrameEncoder};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
-use xxhash_rust::xxh3::xxh3_64;
+use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
 #[cfg(feature = "encrypt")]
 use chacha20poly1305::aead::{Aead, Generate, Payload};
@@ -600,6 +601,10 @@ struct Document<M, T> {
 #[derive(Serialize, Deserialize)]
 struct JsonMeta(#[serde(with = "JsonMetaFields")] Meta);
 
+/// Borrowed `Meta` for serializing a JSON document without cloning the screenshot.
+#[derive(Serialize)]
+struct JsonMetaRef<'a>(#[serde(with = "JsonMetaFields")] &'a Meta);
+
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Meta")]
 struct JsonMetaFields {
@@ -622,6 +627,7 @@ fn document<T: DeserializeOwned>(format: Format, text: &[u8]) -> Result<(Meta, T
 }
 
 /// Rejects the JSON nested more than `max` levels, which `serde_json` would not read.
+#[cfg(feature = "encrypt")]
 fn check_nesting(json: &[u8], max: usize) -> Result<()> {
     let (mut depth, mut quoted, mut escaped) = (0, false, false);
     for byte in json {
@@ -641,6 +647,9 @@ fn check_nesting(json: &[u8], max: usize) -> Result<()> {
     Ok(())
 }
 
+/// Placeholder for the 16-hex-digit digest, overwritten in place once hashed.
+const DIGEST_PLACEHOLDER: &str = "0000000000000000";
+
 /// `max_depth` bounds the nesting of a JSON document: the readers of dynamic values have no limit.
 pub(crate) fn encode_text<T: Serialize>(
     value: &T,
@@ -651,6 +660,11 @@ pub(crate) fn encode_text<T: Serialize>(
 ) -> Result<Vec<u8>> {
     let format = header.format;
     let json = format == Format::Json;
+    let schema_hash: String = header
+        .schema_hash
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     let write = |digest: String| {
         let upsave = TextHeader {
             container_version: if json {
@@ -660,39 +674,46 @@ pub(crate) fn encode_text<T: Serialize>(
             },
             format: format.code(),
             schema_version: header.schema_version,
-            schema_hash: header
-                .schema_hash
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
+            schema_hash: schema_hash.clone(),
             digest,
         };
-        let (meta, data) = (meta.clone(), value);
+        let data = value;
         match json {
             true => {
-                let meta = JsonMeta(meta);
+                let meta = JsonMetaRef(meta);
                 serialize(format, &Document { upsave, meta, data })
             }
             false => serialize(format, &Document { upsave, meta, data }),
         }
     };
-    let text = write(String::new())?;
-    // Any other value comes before the tables, and the file would not be recognized; `None` is
-    // left out, and the file would not pass the checks.
     #[cfg(feature = "toml")]
-    if format == Format::Toml
-        && (!text.starts_with(b"[") || document::<IgnoredAny>(format, &text).is_err())
-    {
-        return Err(Error::Encode(
-            "the root of a TOML save must be a table".into(),
-        ));
+    if format == Format::Toml {
+        let text = write(String::new())?;
+        // Any other value comes before the tables, and the file would not be recognized; `None` is
+        // left out, and the file would not pass the checks.
+        if !text.starts_with(b"[") || document::<IgnoredAny>(format, &text).is_err() {
+            return Err(Error::Encode(
+                "the root of a TOML save must be a table".into(),
+            ));
+        }
+        let (_, hash) = canonical(format, &text).map_err(|e| Error::Encode(e.to_string()))?;
+        let text = write(format!("{hash:016x}"))?;
+        return compress_owned(header.compression, text, limits.max_payload);
     }
-    if json {
-        check_nesting(&text, max_depth)?;
-    }
-    let (_, canonical) = canonical(format, &text).map_err(|e| Error::Encode(e.to_string()))?;
-    let text = write(format!("{:016x}", xxh3_64(&canonical)))?;
-    compress(header.compression, &text, limits.max_payload)
+    let mut text = write(DIGEST_PLACEHOLDER.into())?;
+    let at = text
+        .windows(18)
+        .position(|w| w == b"\"0000000000000000\"")
+        .expect("serialized TextHeader contains the digest placeholder");
+    let text_str = std::str::from_utf8(&text).map_err(|e| Error::Encode(e.to_string()))?;
+    let hash = match (json, max_depth) {
+        (true, max) if max != usize::MAX => {
+            hash_without_spacing::<true>(text_str, Some(at + 1..at + 17), max)?
+        }
+        _ => hash_without_spacing::<false>(text_str, Some(at + 1..at + 17), usize::MAX)?,
+    };
+    write_hex_u64(&mut text[at + 1..at + 17], hash);
+    compress_owned(header.compression, text, limits.max_payload)
 }
 
 /// Decompresses a text file if needed, verifies its digest and decodes it.
@@ -732,9 +753,9 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
         Some(b'[') => Format::Toml,
         _ => return Err(Error::WrongMagic),
     };
-    let (upsave, canonical) = canonical(format, &text)?;
+    let (upsave, hash) = canonical(format, &text)?;
     // First: a damaged version or format is a corrupted file, not one of another version.
-    if upsave.digest != format!("{:016x}", xxh3_64(&canonical)) {
+    if upsave.digest != format!("{hash:016x}") {
         return Err(Error::DigestMismatch);
     }
     let latest = match format {
@@ -754,10 +775,10 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
     Ok((header, text))
 }
 
-/// The `upsave` object of a text document and the canonical text of the document without the
-/// digest, which the digest covers: for JSON and RON the text without spacing, for TOML and
-/// version 1 of JSON compact JSON with sorted keys.
-fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
+/// The `upsave` object of a text document and the xxh3-64 of its canonical text without the
+/// digest: for JSON and RON the text without spacing, for TOML and version 1 of JSON compact JSON
+/// with sorted keys.
+fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, u64)> {
     if format == Format::Json {
         #[derive(Deserialize)]
         struct Head {
@@ -768,11 +789,11 @@ fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
             false => Error::DigestMismatch,
         })?;
         // The versions after the last one too: they are told from a damaged file by their digest.
-        let canonical = match upsave.container_version {
-            1 => canonical_json(text).map_err(|_| Error::DigestMismatch)?,
-            _ => without_digest(text, &upsave.digest)?,
+        let hash = match upsave.container_version {
+            1 => xxh3_64(&canonical_json(text).map_err(|_| Error::DigestMismatch)?),
+            _ => without_digest_hash(text, &upsave.digest)?,
         };
-        return Ok((upsave, canonical));
+        return Ok((upsave, hash));
     }
     let doc: Result<serde_json::Value> = match format {
         #[cfg(feature = "ron")]
@@ -789,44 +810,172 @@ fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
     // RON read without its types drops struct and variant names, which its own text keeps.
     #[cfg(feature = "ron")]
     if format == Format::Ron {
-        let canonical = without_digest(text, &header.digest)?;
-        return Ok((header, canonical));
+        let hash = without_digest_hash(text, &header.digest)?;
+        return Ok((header, hash));
     }
     upsave.as_object_mut().map(|u| u.remove("digest"));
     let canonical = serde_json::to_vec(&doc).map_err(|e| Error::Encode(e.to_string()))?;
-    Ok((header, canonical))
+    Ok((header, xxh3_64(&canonical)))
 }
 
-/// The JSON or RON document `text` without spacing and with an empty string for `digest`.
-fn without_digest(text: &[u8], digest: &str) -> Result<Vec<u8>> {
+/// xxh3-64 of the JSON or RON document `text` without spacing and with an empty string for `digest`.
+fn without_digest_hash(text: &[u8], digest: &str) -> Result<u64> {
     let text = std::str::from_utf8(text).map_err(|_| Error::DigestMismatch)?;
-    let mut canonical = without_spacing(text);
-    if let Some(at) = canonical.find(&format!("\"{digest}\"")) {
-        canonical.replace_range(at + 1..at + 1 + digest.len(), "");
+    if digest.len() != 16
+        || !digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(Error::DigestMismatch);
     }
-    Ok(canonical.into_bytes())
+    let mut needle = [b'"'; 18];
+    needle[1..17].copy_from_slice(digest.as_bytes());
+    let needle = std::str::from_utf8(&needle).unwrap();
+    let skip = text.find(needle).map(|at| at + 1..at + 17);
+    hash_without_spacing::<false>(text, skip, usize::MAX)
 }
 
-/// `text` without the whitespace outside strings and chars.
-fn without_spacing(text: &str) -> String {
-    let (mut quote, mut escaped) = (None, false);
-    // Allocated once: growing would take twice the memory.
-    let mut out = String::with_capacity(text.len());
-    out.extend(text.chars().filter(|&c| {
-        let Some(open) = quote else {
-            quote = Some(c).filter(|c| matches!(c, '"' | '\''));
-            return !c.is_whitespace();
-        };
-        if escaped {
-            escaped = false;
-        } else if c == '\\' {
-            escaped = true;
-        } else if c == open {
-            quote = None;
+/// xxh3-64 of `text` without whitespace outside strings and chars, omitting `skip`.
+/// When `CHECK_DEPTH` is true, also rejects JSON nested deeper than `max_depth`.
+fn hash_without_spacing<const CHECK_DEPTH: bool>(
+    text: &str,
+    skip: Option<Range<usize>>,
+    max_depth: usize,
+) -> Result<u64> {
+    let bytes = text.as_bytes();
+    let mut hasher = Xxh3::new();
+    // Batch small non-whitespace chunks so Xxh3 stays on its SIMD stripe path.
+    let mut buf = [0u8; 4096];
+    let mut buf_len = 0usize;
+    let mut feed = |slice: &[u8]| {
+        if slice.is_empty() {
+            return;
         }
-        true
-    }));
-    out
+        if buf_len + slice.len() <= buf.len() {
+            buf[buf_len..buf_len + slice.len()].copy_from_slice(slice);
+            buf_len += slice.len();
+            return;
+        }
+        if buf_len > 0 {
+            hasher.update(&buf[..buf_len]);
+            buf_len = 0;
+        }
+        if slice.len() >= buf.len() {
+            hasher.update(slice);
+        } else {
+            buf[..slice.len()].copy_from_slice(slice);
+            buf_len = slice.len();
+        }
+    };
+
+    let mut depth = 0usize;
+    let mut run = 0usize;
+    let mut i = 0usize;
+    let (mut skip_start, skip_end) = skip.map_or((bytes.len(), bytes.len()), |r| (r.start, r.end));
+
+    while i < bytes.len() {
+        let limit = skip_start;
+        while i < limit {
+            let b = bytes[i];
+            if b < 0x80 {
+                if b.is_ascii_whitespace() {
+                    feed(&bytes[run..i]);
+                    i += 1;
+                    while i < limit && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    run = i;
+                } else if b == b'"' || b == b'\'' {
+                    let quote = b;
+                    i += 1;
+                    loop {
+                        while i < limit && bytes[i] != quote && bytes[i] != b'\\' {
+                            i += 1;
+                        }
+                        if i >= limit {
+                            break;
+                        }
+                        if bytes[i] == b'\\' {
+                            i = (i + 2).min(bytes.len());
+                            if i > limit {
+                                break;
+                            }
+                        } else {
+                            i += 1;
+                            break;
+                        }
+                    }
+                    // If the string was interrupted at `skip_start`, skip the digest and finish it.
+                    if i == skip_start && skip_start < skip_end {
+                        feed(&bytes[run..i]);
+                        i = skip_end;
+                        run = i;
+                        skip_start = bytes.len();
+                        let end = bytes.len();
+                        loop {
+                            while i < end && bytes[i] != quote && bytes[i] != b'\\' {
+                                i += 1;
+                            }
+                            if i >= end {
+                                break;
+                            }
+                            if bytes[i] == b'\\' {
+                                i = (i + 2).min(end);
+                            } else {
+                                i += 1;
+                                break;
+                            }
+                        }
+                        break;
+                    }
+                } else {
+                    if CHECK_DEPTH {
+                        match b {
+                            b'[' | b'{' => {
+                                depth += 1;
+                                if depth > max_depth {
+                                    let message =
+                                        format!("JSON holds at most {max_depth} levels of nesting");
+                                    return Err(Error::Encode(message));
+                                }
+                            }
+                            b']' | b'}' => depth = depth.saturating_sub(1),
+                            _ => {}
+                        }
+                    }
+                    i += 1;
+                }
+            } else {
+                let ch = text[i..].chars().next().unwrap();
+                let len = ch.len_utf8();
+                if ch.is_whitespace() {
+                    feed(&bytes[run..i]);
+                    i += len;
+                    run = i;
+                } else {
+                    i += len;
+                }
+            }
+        }
+        if i == skip_start && skip_start < skip_end {
+            feed(&bytes[run..i]);
+            i = skip_end;
+            run = i;
+            skip_start = bytes.len();
+        }
+    }
+    feed(&bytes[run..]);
+    if buf_len > 0 {
+        hasher.update(&buf[..buf_len]);
+    }
+    Ok(hasher.digest())
+}
+
+fn write_hex_u64(out: &mut [u8], value: u64) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = HEX[((value >> (60 - 4 * i)) & 0xF) as usize];
+    }
 }
 
 fn parse_hash(hex: &str) -> Option<[u8; 16]> {
@@ -944,6 +1093,18 @@ fn parse_header(bytes: &[u8]) -> Result<(Header, usize)> {
 
 fn decode_meta(bytes: &[u8]) -> Result<Meta> {
     postcard::from_bytes(bytes).map_err(|e| Error::Decode(e.to_string()))
+}
+
+/// Rejects the payloads `decompress` would reject with the same `limit`, reusing `payload` when
+/// uncompressed.
+fn compress_owned(compression: Compression, payload: Vec<u8>, limit: usize) -> Result<Vec<u8>> {
+    if payload.len() > limit {
+        return Err(Error::PayloadTooLarge { limit });
+    }
+    match compression {
+        Compression::None => Ok(payload),
+        _ => compress(compression, &payload, limit),
+    }
 }
 
 /// Rejects the payloads `decompress` would reject with the same `limit`.
