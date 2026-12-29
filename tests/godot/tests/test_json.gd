@@ -274,13 +274,12 @@ func test_load_or_recover_uses_a_json_backup() -> void:
 			var result := upsave.load_or_recover(path(), {})
 			check_hp(result, 1, "truncated at %d, compression %d" % [bad.size(), compression])
 			check_eq(result.backup, 1, "backup")
-		for at in range(4, good.size(), 7):
+		for at in range(4, good.size()):
 			var bad := good.duplicate()
 			bad[at] ^= 0x55
 			write(path(), bad)
 			var result := upsave.load_or_recover(path(), {})
-			check(result.error == Upsave.OK or result.error == Upsave.ERR_UNSUPPORTED_CONTAINER,
-				"byte %d changed, compression %d: %s" % [at, compression, result.message])
+			check_eq(result.error, Upsave.OK, "byte %d changed, compression %d" % [at, compression])
 	done()
 
 

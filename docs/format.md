@@ -93,8 +93,8 @@ text gives the format: `{` JSON, `(` RON, `[` TOML.
 | The text starts as one of the formats | `WrongMagic` |
 | The file decompresses and the text parses: anything else counts as corrupted | `DigestMismatch` |
 | The document has a valid `upsave` object | `WrongMagic` |
-| `container_version` and `format` are known and `format` matches the text | `UnsupportedContainer` |
 | `digest` matches | `DigestMismatch` |
+| `container_version` and `format` are known and `format` matches the text | `UnsupportedContainer` |
 | `schema_hash` is 32 hex digits | `HeaderCorrupted` |
 | Metadata and state decode as the expected types | `Decode` |
 
@@ -121,8 +121,8 @@ deserializer.
 | The uncompressed payload is at most `Limits::max_payload` bytes, 256 MiB by default | `PayloadTooLarge` |
 | Metadata and payload decode as the expected types | `Decode` |
 
-The slot list reads only the header and the metadata (`read_meta`): it checks `header_crc` but not
-the digest, which needs the payload.
+The slot list reads only the header and the metadata (`read_meta`): of a container it checks
+`header_crc` but not the digest, which needs the payload.
 
 Replacing the metadata (`replace_meta`, `save_meta` on a file) writes the same payload bytes behind
 the new header and metadata, with the digest computed again; a text document keeps the same data,

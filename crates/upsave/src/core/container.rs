@@ -555,11 +555,12 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>)> {
         _ => return Err(Error::WrongMagic),
     };
     let (upsave, canonical) = canonical(format, &text)?;
-    if upsave.container_version != CONTAINER_VERSION || upsave.format != format.code() {
-        return Err(Error::UnsupportedContainer);
-    }
+    // First: a damaged version or format is a corrupted file, not one of another version.
     if upsave.digest != format!("{:016x}", xxh3_64(&canonical)) {
         return Err(Error::DigestMismatch);
+    }
+    if upsave.container_version != CONTAINER_VERSION || upsave.format != format.code() {
+        return Err(Error::UnsupportedContainer);
     }
     let schema_hash = parse_hash(&upsave.schema_hash).ok_or(Error::HeaderCorrupted)?;
     let header = Header {
