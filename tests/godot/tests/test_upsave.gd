@@ -419,3 +419,155 @@ func test_load_or_recover_does_not_roll_back_a_file_it_cannot_back_up() -> void:
 	check_eq(result.backup, 0, "not from a backup")
 	check(result.data == null, "no data from a backup")
 	done()
+
+
+func test_direct_binary_save_matches_value_path_bytes() -> void:
+	# Migrating v1 -> v3 with `rewrite` encodes through `Value`; `save()` encodes directly.
+	var meta := {
+		"slot_name": "Game 1",
+		"saved_at": 1700000000,
+		"play_time_secs": 123,
+		"fields": {"zone": "Keep"},
+		"screenshot": PackedByteArray([0, 127, 255, 42]),
+	}
+	for compression in [Upsave.COMPRESSION_NONE, Upsave.COMPRESSION_FAST, Upsave.COMPRESSION_SMALL]:
+		var old := OldPlayer.new()
+		old.name = "Ada"
+		old.hp = 30
+		old.legacy_score = 999
+		var v1 := kit(1)
+		v1.compression = compression
+		v1.backups = 0
+		var via_value := path("via_value_%d.sav" % compression)
+		check_eq(v1.save(via_value, old, meta).error, Upsave.OK, "save v1")
+		var v3 := kit(3)
+		v3.compression = compression
+		v3.backups = 0
+		var migrated := v3.load(via_value, {"allow_destructive": true, "rewrite": true})
+		check_eq(migrated.error, Upsave.OK, "rewrite %d: %s" % [compression, migrated.message])
+		var direct := path("direct_%d.sav" % compression)
+		check_eq(v3.save(direct, migrated.data, meta).error, Upsave.OK, "direct save %d" % compression)
+		check_eq(
+			FileAccess.get_file_as_bytes(direct),
+			FileAccess.get_file_as_bytes(via_value),
+			"bytes identical for compression %d" % compression,
+		)
+	# Also verify every schema type in `TypedData` (vectors, enums, unsorted maps, options, etc.).
+	var json_tests: Object = load("res://tests/test_json.gd").new()
+	var t_v1: Upsave = json_tests.typed_kit()
+	t_v1.backups = 0
+	var t_schema: String = t_v1.migrations.migrations[0].schema
+	var id_script := GDScript.new()
+	id_script.source_code = "extends SaveMigration\nfunc migrate(old: Dictionary) -> Dictionary:\n\treturn old\n"
+	id_script.reload()
+	var m2: SaveMigration = id_script.new()
+	m2.version = 2
+	m2.name = "identity"
+	m2.schema = t_schema
+	var t_v2 := Upsave.new()
+	t_v2.backups = 0
+	t_v2.migrations = SaveMigrations.new()
+	t_v2.migrations.migrations = [t_v1.migrations.migrations[0], m2] as Array[SaveMigration]
+	var t_data: TypedData = json_tests.typed_data()
+	var t_via_value := path("typed_via_value.sav")
+	var t_direct := path("typed_direct.sav")
+	check_eq(t_v1.save(t_via_value, t_data, meta).error, Upsave.OK, "save typed v1")
+	check_eq(t_v2.load(t_via_value, {"rewrite": true}).error, Upsave.OK, "rewrite typed v1->v2")
+	check_eq(t_v2.save(t_direct, t_data, meta).error, Upsave.OK, "direct save typed v2")
+	check_eq(
+		FileAccess.get_file_as_bytes(t_direct),
+		FileAccess.get_file_as_bytes(t_via_value),
+		"TypedData bytes identical across direct and Value paths",
+	)
+	done()
+
+
+func test_direct_binary_save_checks_ranges_and_variants() -> void:
+	var json_tests: Object = load("res://tests/test_json.gd").new()
+	var upsave: Upsave = json_tests.typed_kit()
+	upsave.backups = 0
+	var data: TypedData = json_tests.typed_data()
+	data.bytes = [256] as Array[int]
+	check_eq(upsave.save(path("bad_u8.sav"), data, {}).error, Upsave.ERR_ENCODE, "u8 > 255")
+	data.bytes = [-1] as Array[int]
+	check_eq(upsave.save(path("neg_u8.sav"), data, {}).error, Upsave.ERR_ENCODE, "u8 < 0")
+	data.bytes = [1] as Array[int]
+	data.choices = [{"variant": "Unknown"}] as Array[Dictionary]
+	check_eq(upsave.save(path("bad_var.sav"), data, {}).error, Upsave.ERR_ENCODE, "unknown variant")
+	data.choices = [{}] as Array[Dictionary]
+	check_eq(upsave.save(path("no_var.sav"), data, {}).error, Upsave.ERR_ENCODE, "missing variant")
+	done()
+
+
+func test_direct_binary_error_paths_match_value_path() -> void:
+	# Compare direct binary error messages against the Value path (JSON) on list, enum, and map errors.
+	var data_script := GDScript.new()
+	data_script.source_code = (
+		"extends SaveData\n"
+		+ "@export var bytes: Array[int] = [1]\n"
+		+ "@export var scores: Dictionary[int, int] = {1: 2}\n"
+		+ "@export var choices: Array[Dictionary] = [{\"variant\": \"One\", \"0\": 3}]\n"
+	)
+	data_script.reload()
+	var migration := SaveMigration.new()
+	migration.version = 1
+	migration.name = "init"
+	migration.schema = JSON.stringify({
+		"root": {"ref": "ErrData"},
+		"types": {
+			"ErrData": {"struct": [
+				{"name": "bytes", "type": {"list": "u8"}},
+				{"name": "scores", "type": {"map": ["u8", "u8"]}},
+				{"name": "choices", "type": {"list": {"ref": "Choice"}}},
+			]},
+			"Choice": {"enum": [
+				{"name": "One", "fields": [{"name": "0", "type": "u8"}]},
+			]},
+		},
+	})
+	var migrations := SaveMigrations.new()
+	migrations.migrations = [migration] as Array[SaveMigration]
+	var bin := Upsave.new()
+	bin.migrations = migrations
+	bin.backups = 0
+	var js := Upsave.new()
+	js.migrations = migrations
+	js.format = Upsave.FORMAT_JSON
+	js.backups = 0
+
+	# List element path: bytes.0: ...
+	var d_list: SaveData = data_script.new()
+	d_list.bytes = [256] as Array[int]
+	var r_bin := bin.save(path("err_list_bin.sav"), d_list, {})
+	var r_js := js.save(path("err_list_js.sav"), d_list, {})
+	check_eq(r_bin.error, Upsave.ERR_ENCODE, "list error code")
+	check_eq(r_bin.message, r_js.message, "list error path")
+	check(r_bin.message.contains("bytes.0:"), "list uses dot separator: %s" % r_bin.message)
+
+	# Enum variant field path: choices.0.One.0: ...
+	var d_enum: SaveData = data_script.new()
+	d_enum.choices = [{"variant": "One", "0": 256}] as Array[Dictionary]
+	r_bin = bin.save(path("err_enum_bin.sav"), d_enum, {})
+	r_js = js.save(path("err_enum_js.sav"), d_enum, {})
+	check_eq(r_bin.error, Upsave.ERR_ENCODE, "enum error code")
+	check_eq(r_bin.message, r_js.message, "enum error path")
+	check(r_bin.message.contains("choices.0.One.0:"), "enum includes variant: %s" % r_bin.message)
+
+	# Map key path: scores.key 0: ...
+	var d_key: SaveData = data_script.new()
+	d_key.scores = {256: 1} as Dictionary[int, int]
+	r_bin = bin.save(path("err_key_bin.sav"), d_key, {})
+	r_js = js.save(path("err_key_js.sav"), d_key, {})
+	check_eq(r_bin.error, Upsave.ERR_ENCODE, "map key error code")
+	check_eq(r_bin.message, r_js.message, "map key error path")
+	check(r_bin.message.contains("scores.key 0:"), "map key path: %s" % r_bin.message)
+
+	# Map value path: scores.0: ...
+	var d_val: SaveData = data_script.new()
+	d_val.scores = {1: 256} as Dictionary[int, int]
+	r_bin = bin.save(path("err_val_bin.sav"), d_val, {})
+	r_js = js.save(path("err_val_js.sav"), d_val, {})
+	check_eq(r_bin.error, Upsave.ERR_ENCODE, "map value error code")
+	check_eq(r_bin.message, r_js.message, "map value error path")
+	check(r_bin.message.contains("scores.0:"), "map value path: %s" % r_bin.message)
+	done()
