@@ -56,13 +56,19 @@ static func verify(kit: Upsave, path: String) -> Dictionary:
 	return {"text": "\n".join(lines), "failed": failed}
 
 
-## Brings the saves of the folder `dir` to the latest version; a dry run writes nothing.
+## Brings the saves of the folder `dir` to the latest version; a dry run writes nothing. The keys of
+## encrypted saves are only in the game: they fail, and the report says to migrate them from there.
 static func migrate(kit: Upsave, dir: String, dry_run: bool, allow_destructive: bool) -> Dictionary:
 	var options := {"dry_run": dry_run, "allow_destructive": allow_destructive}
 	var result := kit.migrate_folder(dir, options)
 	if result.error != Upsave.OK:
 		return {"text": "%s: %s" % [dir, result.message], "failed": true}
 	var text: String = result.report["text"]
+	var encrypted := func(file: String) -> bool:
+		var checked := kit.verify(file)
+		return checked.error == Upsave.OK and checked.message != ""
+	if result.report["failed"].keys().any(encrypted):
+		text += "Encrypted saves cannot be migrated here: call `migrate_folder` from the game, with its `keys`.\n"
 	if dry_run:
 		text += "Dry run: no file was written."
 	return {"text": text.strip_edges(), "failed": not result.report["failed"].is_empty()}

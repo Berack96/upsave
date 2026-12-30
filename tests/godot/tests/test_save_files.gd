@@ -50,6 +50,23 @@ func test_migrate_dry_run_writes_nothing() -> void:
 	done()
 
 
+func test_migrate_says_where_to_migrate_an_encrypted_save() -> void:
+	var path := old_save()
+	var old := OldPlayer.new()
+	old.name = "Ada"
+	var kit := chain.kit(1)
+	var key := PackedByteArray()
+	key.resize(32)
+	kit.keys = {0: key}
+	check_eq(kit.save(path, old, {}).error, Upsave.OK, "save")
+	var bytes := FileAccess.get_file_as_bytes(path)
+	var result := SaveFiles.migrate(chain.kit(), dir, false, true)
+	check(result["failed"], "not migrated")
+	check(result["text"].contains("migrate_folder"), "says how: %s" % result["text"])
+	check_eq(FileAccess.get_file_as_bytes(path), bytes, "untouched")
+	done()
+
+
 func test_migrate_rewrites_the_saves() -> void:
 	var path := old_save()
 	var result := SaveFiles.migrate(chain.kit(), dir, false, true)
