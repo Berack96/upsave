@@ -18,6 +18,13 @@ mod foreign {
         pub tags: Vec<String>,
         pub seed: u64,
     }
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    pub struct Sparse {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub note: Option<String>,
+        pub seed: u64,
+    }
 }
 
 #[derive(Saveable, Serialize, Deserialize)]
@@ -72,6 +79,28 @@ fn foreign_fields_round_trip() {
     let bytes = encode_saveable(&hero(), &Meta::default(), Compression::Fast, &chain).unwrap();
     let loaded = decode_saveable::<Hero>(&bytes, &chain, &LoadOptions::default()).unwrap();
     assert_eq!(loaded.value, hero());
+}
+
+#[test]
+fn opaque_content_that_does_not_load_is_not_written() {
+    #[derive(Saveable, Serialize, Deserialize)]
+    struct Holder {
+        #[upsave(opaque)]
+        #[serde(with = "upsave::opaque")]
+        sparse: foreign::Sparse,
+    }
+    let chain = Migrations::new(vec![version(1, Holder::schema(), None)]).unwrap();
+    let encode = |note| {
+        let sparse = foreign::Sparse { note, seed: 7 };
+        encode_saveable(
+            &Holder { sparse },
+            &Meta::default(),
+            Compression::Fast,
+            &chain,
+        )
+    };
+    assert!(encode(Some("a".into())).is_ok());
+    assert!(matches!(encode(None), Err(upsave::Error::Encode(_))));
 }
 
 #[test]

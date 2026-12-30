@@ -49,7 +49,8 @@ pub fn decode_value_with(schema: &Schema, bytes: &[u8], limits: &Limits) -> Resu
     read::<true>(schema, bytes, limits)
 }
 
-/// Fails exactly when `decode_value_with` does, without keeping the values.
+/// Fails when `decode_value_with` does, without keeping the values, and for a repeated map key,
+/// which `encode_value` rejects.
 pub(super) fn check_value(schema: &Schema, bytes: &[u8], limits: &Limits) -> Result<()> {
     read::<false>(schema, bytes, limits).map(drop)
 }
@@ -488,16 +489,24 @@ impl Reader<'_> {
             Type::Map(key_ty, value_ty) => {
                 let len = self.len()?;
                 let mut entries = Vec::new();
+                let mut keys = Vec::new();
                 for i in 0..len {
                     let k = self
-                        .value::<BUILD>(schema, key_ty, depth)
+                        .value::<true>(schema, key_ty, depth)
                         .map_err(|f| f.at(format!("key {i}")))?;
                     let v = self
                         .value::<BUILD>(schema, value_ty, depth)
                         .map_err(|f| f.at(i.to_string()))?;
                     if BUILD {
                         entries.push((k, v));
+                    } else {
+                        keys.push(k);
                     }
+                }
+                // Linear for the keys of a `BTreeMap`, already in this order.
+                keys.sort_by(key_order);
+                if keys.windows(2).any(|w| key_order(&w[0], &w[1]).is_eq()) {
+                    return Err(Fail::new("the same key twice"));
                 }
                 Value::Map(entries)
             }

@@ -316,6 +316,36 @@ fn the_default_limit_applies_to_the_values_in_memory() {
     assert!(matches!(dynamic, Err(Error::PayloadTooLarge { .. })));
 }
 
+/// A `BTreeMap` cannot do it, a type with its own `Serialize` can.
+#[test]
+fn a_repeated_map_key_is_not_written() {
+    struct Pairs(Vec<(&'static str, u32)>);
+    impl Saveable for Pairs {
+        fn describe(registry: &mut upsave::Registry) -> Type {
+            BTreeMap::<String, u32>::describe(registry)
+        }
+    }
+    impl serde::Serialize for Pairs {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+            s.collect_map(self.0.iter().copied())
+        }
+    }
+    let migrations = Migrations::new(vec![Migration {
+        version: 1,
+        name: "init".into(),
+        schema: Pairs::schema(),
+        destructive: false,
+        migrate: None,
+    }])
+    .unwrap();
+    let encode = |pairs| encode_saveable(&Pairs(pairs), &meta(), Compression::Fast, &migrations);
+    let bytes = encode(vec![("b", 1), ("aa", 2), ("a", 3)]).unwrap();
+    let loaded = decode_saveable::<BTreeMap<String, u32>>(&bytes, &migrations, &options(10_000));
+    assert_eq!(loaded.unwrap().value.len(), 3);
+    let result = encode(vec![("b", 1), ("aa", 2), ("b", 3)]);
+    assert!(result.is_err(), "{result:?}");
+}
+
 #[test]
 fn a_json_list_of_empty_structs_is_written_up_to_the_limit_of_reading() {
     let schema = Schema {
