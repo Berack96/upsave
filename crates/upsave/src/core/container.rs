@@ -629,25 +629,26 @@ fn document<T: DeserializeOwned>(format: Format, text: &[u8]) -> Result<(Meta, T
     Ok((doc.meta, doc.data))
 }
 
-/// Rejects the JSON nested more than `max` levels, which `serde_json` would not read.
+/// Rejects the JSON nested more than `max` levels, or not closed: `serde_json` would not read it.
 fn check_nesting(json: &[u8], max: usize) -> Result<()> {
     let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
+    let invalid = || Error::Encode("invalid JSON".into());
     for byte in json {
         match byte {
             _ if escaped => escaped = false,
             b'\\' => escaped = true,
             b'"' => quoted = !quoted,
             b'[' | b'{' if !quoted => depth += 1,
-            b']' | b'}' if !quoted => {
-                let invalid = || Error::Encode("invalid JSON".into());
-                depth = depth.checked_sub(1).ok_or_else(invalid)?;
-            }
+            b']' | b'}' if !quoted => depth = depth.checked_sub(1).ok_or_else(invalid)?,
             _ => {}
         }
         if depth > max {
             let message = format!("JSON holds at most {max} levels of nesting");
             return Err(Error::Encode(message));
         }
+    }
+    if depth > 0 || quoted {
+        return Err(invalid());
     }
     Ok(())
 }

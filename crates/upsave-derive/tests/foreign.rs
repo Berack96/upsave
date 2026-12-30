@@ -19,6 +19,13 @@ mod foreign {
         pub seed: u64,
     }
 
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct Reserved {
+        pub score: u8,
+        #[serde(skip_deserializing)]
+        pub reserved: u8,
+    }
+
     #[derive(serde::Serialize, serde::Deserialize)]
     pub struct Sparse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,6 +108,25 @@ fn opaque_content_that_does_not_load_is_not_written() {
     };
     assert!(encode(Some("a".into())).is_ok());
     assert!(matches!(encode(None), Err(upsave::Error::Encode(_))));
+}
+
+#[test]
+fn opaque_content_with_a_field_not_read_back_is_written() {
+    #[derive(Saveable, Serialize, Deserialize)]
+    struct Keeper {
+        #[upsave(opaque)]
+        #[serde(with = "upsave::opaque")]
+        content: foreign::Reserved,
+    }
+    let chain = Migrations::new(vec![version(1, Keeper::schema(), None)]).unwrap();
+    let content = foreign::Reserved {
+        score: 7,
+        reserved: 0,
+    };
+    let keeper = Keeper { content };
+    let bytes = encode_saveable(&keeper, &Meta::default(), Compression::Fast, &chain).unwrap();
+    let loaded = decode_saveable::<Keeper>(&bytes, &chain, &LoadOptions::default()).unwrap();
+    assert_eq!(loaded.value.content, keeper.content);
 }
 
 #[test]

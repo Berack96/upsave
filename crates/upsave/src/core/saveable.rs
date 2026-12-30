@@ -215,10 +215,9 @@ leaf!(
 /// A last resort for a foreign type with no remote mirror: its content has no schema, so no
 /// migration can change it, and a change in how its crate serializes it breaks loading.
 ///
-/// `postcard` cannot read back every type: a field left out by `skip_serializing_if`, or an
-/// `untagged` or `flatten`ed one, makes saving fail. **Not detected**: an enum with
-/// `#[serde(skip)]` on a variant that is not the last one can load as another variant. Do not use
-/// `opaque` for it.
+/// Saving fails if `postcard` cannot read the value back, as for `untagged` or `flatten`. Do not use
+/// `opaque` for a type with `skip_serializing_if`, or with `#[serde(skip)]` on an enum variant: it
+/// can load with other values, without an error.
 pub mod opaque {
     use serde::de::{DeserializeOwned, Error as _};
     use serde::ser::Error as _;
@@ -229,10 +228,9 @@ pub mod opaque {
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         let bytes = postcard::to_stdvec(value).map_err(S::Error::custom)?;
-        match postcard::take_from_bytes::<T>(&bytes) {
-            Ok((_, [])) => bytes.serialize(serializer),
-            _ => Err(S::Error::custom("the opaque value would not load")),
-        }
+        // What does not load is not written.
+        postcard::from_bytes::<T>(&bytes).map_err(S::Error::custom)?;
+        bytes.serialize(serializer)
     }
 
     pub fn deserialize<'de, T: DeserializeOwned, D: Deserializer<'de>>(

@@ -269,6 +269,12 @@ fn json_that_does_not_parse_is_not_written() {
             "{text}: {result:?}"
         );
     }
+    #[cfg(feature = "encrypt")]
+    for text in ["[1,", "\"open", "1}"] {
+        let keys = upsave::KeyRing::new(1, [1; 32]);
+        let result = upsave::encode_encrypted(&Raw(text), &meta(), &header, &keys);
+        assert!(matches!(result, Err(Error::Encode(_))), "{text}: encrypted");
+    }
 }
 
 /// `data = 5` would come before the tables that tell a TOML save.
