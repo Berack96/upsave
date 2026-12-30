@@ -106,6 +106,7 @@ var result := kit.load("user://slot1.sav", {})  # ERR_DECRYPT_FAILED if the key 
 - To change the key, add the new one and point `key_id` to it: files of the old keys still load, and the next save uses the new one.
 - A save replaces a file that no key decrypts, damaged or of a missing key, only after copying it to `<path>.key<id>.bak`: the good backups stay. A second copy goes to `<path>.key<id>.bak2`, the only one replaced later.
 - Files saved in clear still load with `keys` set. A file in clear can therefore replace an encrypted one unnoticed.
+- The editor panel and `cli.gd` never ask for keys, so they cannot migrate encrypted saves: call `migrate_folder` from the game.
 - `load`, `load_or_recover`, `save_meta`, `migrate_folder` and `SaveSlots` use the same keys. `read_meta` needs none: the metadata is always readable by anyone, and `read_meta` does not authenticate it; loading or updating an encrypted file does.
 
 **The key ships inside the game, so an expert can extract it** and then read or forge the saves. Encryption stops casual editing, not a determined player: do not rely on it to protect secrets or to prevent cheating.

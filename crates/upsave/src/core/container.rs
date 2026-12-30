@@ -108,7 +108,9 @@ pub const DEFAULT_MAX_PAYLOAD: usize = 256 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// Largest uncompressed payload accepted, in bytes: the memory the loaded data may take.
-    /// For dynamic values it also bounds, roughly, the memory of the decoded `Value`s.
+    /// For dynamic values it also bounds, roughly, the memory of the decoded `Value`s. It does not
+    /// bound the memory of the TOML parser, over 100 times the text for a crafted file: read TOML
+    /// files of others with a small limit.
     pub max_payload: usize,
 }
 
@@ -627,22 +629,26 @@ fn document<T: DeserializeOwned>(format: Format, text: &[u8]) -> Result<(Meta, T
     Ok((doc.meta, doc.data))
 }
 
-/// Rejects the JSON nested more than `max` levels, which `serde_json` would not read.
+/// Rejects the JSON nested more than `max` levels, or not closed: `serde_json` would not read it.
 fn check_nesting(json: &[u8], max: usize) -> Result<()> {
-    let (mut depth, mut quoted, mut escaped) = (0, false, false);
+    let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
+    let invalid = || Error::Encode("invalid JSON".into());
     for byte in json {
         match byte {
             _ if escaped => escaped = false,
             b'\\' => escaped = true,
             b'"' => quoted = !quoted,
             b'[' | b'{' if !quoted => depth += 1,
-            b']' | b'}' if !quoted => depth -= 1,
+            b']' | b'}' if !quoted => depth = depth.checked_sub(1).ok_or_else(invalid)?,
             _ => {}
         }
         if depth > max {
             let message = format!("JSON holds at most {max} levels of nesting");
             return Err(Error::Encode(message));
         }
+    }
+    if depth > 0 || quoted {
+        return Err(invalid());
     }
     Ok(())
 }
@@ -770,11 +776,11 @@ fn open_text(bytes: &[u8], limits: &Limits) -> Result<(Header, Vec<u8>, Option<V
 /// digest, which the digest covers: for JSON and RON the text without spacing, for TOML and
 /// version 1 of JSON compact JSON with sorted keys.
 fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
+    #[derive(Deserialize)]
+    struct Head {
+        upsave: TextHeader,
+    }
     if format == Format::Json {
-        #[derive(Deserialize)]
-        struct Head {
-            upsave: TextHeader,
-        }
         let Head { upsave } = serde_json::from_slice(text).map_err(|e| match e.is_data() {
             true => Error::WrongMagic,
             false => Error::DigestMismatch,
@@ -786,24 +792,23 @@ fn canonical(format: Format, text: &[u8]) -> Result<(TextHeader, Vec<u8>)> {
         };
         return Ok((upsave, canonical));
     }
-    let doc: Result<serde_json::Value> = match format {
-        #[cfg(feature = "ron")]
-        Format::Ron => deserialize::<ron::Value>(format, text)
-            .and_then(|v| serde_json::to_value(v).map_err(|e| Error::Decode(e.to_string()))),
-        _ => deserialize(format, text),
-    };
-    let Ok(serde_json::Value::Object(mut doc)) = doc else {
+    #[cfg(feature = "ron")]
+    if format == Format::Ron {
+        let Head { upsave } = deserialize(format, text).map_err(|_| {
+            match deserialize::<IgnoredAny>(format, text) {
+                Ok(_) => Error::WrongMagic,
+                Err(_) => Error::DigestMismatch,
+            }
+        })?;
+        let canonical = without_digest(text, &upsave.digest)?;
+        return Ok((upsave, canonical));
+    }
+    let Ok(serde_json::Value::Object(mut doc)) = deserialize(format, text) else {
         return Err(Error::DigestMismatch);
     };
     let upsave = doc.get_mut("upsave").ok_or(Error::WrongMagic)?;
     let header: TextHeader =
         serde_json::from_value(upsave.clone()).map_err(|_| Error::WrongMagic)?;
-    // RON read without its types drops struct and variant names, which its own text keeps.
-    #[cfg(feature = "ron")]
-    if format == Format::Ron {
-        let canonical = without_digest(text, &header.digest)?;
-        return Ok((header, canonical));
-    }
     upsave.as_object_mut().map(|u| u.remove("digest"));
     let canonical = serde_json::to_vec(&doc).map_err(|e| Error::Encode(e.to_string()))?;
     Ok((header, canonical))

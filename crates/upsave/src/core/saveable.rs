@@ -124,7 +124,8 @@ pub fn encode_saveable_with<T: Saveable + Serialize>(
         schema_hash: schema.hash(),
     };
     let payload = postcard::to_stdvec(value).map_err(|e| Error::Encode(e.to_string()))?;
-    // Loading goes through `Value`, whose memory counts against the limits too.
+    // Loading goes through `Value`, whose memory counts against the limits too. A type with its own
+    // `Serialize` may also write what does not load.
     check_value(schema, &payload, limits)?;
     encode_payload(&payload, meta, &header, limits)
 }
@@ -213,16 +214,22 @@ leaf!(
 ///
 /// A last resort for a foreign type with no remote mirror: its content has no schema, so no
 /// migration can change it, and a change in how its crate serializes it breaks loading.
+///
+/// Saving fails if `postcard` cannot read the value back, as for `untagged` or `flatten`. Do not use
+/// `opaque` for a type with `skip_serializing_if`, or with `#[serde(skip)]` on an enum variant: it
+/// can load with other values, without an error.
 pub mod opaque {
     use serde::de::{DeserializeOwned, Error as _};
     use serde::ser::Error as _;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub fn serialize<T: Serialize, S: Serializer>(
+    pub fn serialize<T: Serialize + DeserializeOwned, S: Serializer>(
         value: &T,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
         let bytes = postcard::to_stdvec(value).map_err(S::Error::custom)?;
+        // What does not load is not written.
+        postcard::from_bytes::<T>(&bytes).map_err(S::Error::custom)?;
         bytes.serialize(serializer)
     }
 

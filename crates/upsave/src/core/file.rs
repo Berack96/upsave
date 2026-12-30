@@ -31,8 +31,9 @@ pub fn backup_path(path: impl AsRef<Path>, n: u32) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Rotates up to `backups` backups of `path`, then writes `bytes` atomically. Of an encrypted file
-/// only the header is checked: `write_with_backups_encrypted` does not rotate a damaged one.
+/// Rotates up to `backups` backups of `path`, then writes `bytes` atomically. A damaged file does
+/// not replace a good backup, unless it is encrypted: without its key only the header can be
+/// checked. Use `write_with_backups_encrypted` for encrypted files.
 pub fn write_with_backups(path: impl AsRef<Path>, bytes: &[u8], backups: u32) -> Result<()> {
     write_with_backups_with(path, bytes, backups, &Limits::default())
 }

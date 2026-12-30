@@ -40,7 +40,8 @@ fn main() -> upsave::Result<()> {
 }
 ```
 
-For save files on disk, use `write_with_backups` and `load_saveable`.
+For save files on disk, use `write_with_backups` and `load_saveable`; for encrypted files, use
+`write_with_backups_encrypted`, which can check the previous file before keeping it as a backup.
 
 ## Command line
 

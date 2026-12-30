@@ -262,12 +262,18 @@ fn json_that_does_not_parse_is_not_written() {
     }
     let header = header(Format::Json, Compression::None);
     assert!(encode(&Raw("[1, 2]"), &meta(), &header).is_ok());
-    for text in ["", "[1,", "1 2", "\"open"] {
+    for text in ["", "[1,", "1 2", "\"open", "1}"] {
         let result = encode(&Raw(text), &meta(), &header);
         assert!(
             matches!(result, Err(Error::Encode(_))),
             "{text}: {result:?}"
         );
+    }
+    #[cfg(feature = "encrypt")]
+    for text in ["[1,", "\"open", "1}"] {
+        let keys = upsave::KeyRing::new(1, [1; 32]);
+        let result = upsave::encode_encrypted(&Raw(text), &meta(), &header, &keys);
+        assert!(matches!(result, Err(Error::Encode(_))), "{text}: encrypted");
     }
 }
 

@@ -98,4 +98,19 @@ fn a_crafted_json_file_takes_a_few_times_the_limit() {
             "version {version}, {item}: {read:.1} and {load:.1}"
         );
     }
+
+    // In the same test: the allocator counts the memory of the whole process.
+    #[cfg(feature = "ron")]
+    {
+        let text = format!(
+            r#"(upsave:(container_version:1,format:2,schema_version:1,schema_hash:"",digest:"0"),data:[{}])"#,
+            "[0],".repeat(25_000)
+        );
+        let used = USED.load(Relaxed);
+        PEAK.store(used, Relaxed);
+        let result = read_meta_with(text.as_bytes(), &Limits { max_payload: LIMIT });
+        let peak = (PEAK.load(Relaxed) - used) as f64 / text.len() as f64;
+        assert!(matches!(result, Err(Error::DigestMismatch)), "{result:?}");
+        assert!(peak < 8.0, "RON: {peak:.1} times the text");
+    }
 }
