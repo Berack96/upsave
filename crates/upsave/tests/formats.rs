@@ -262,7 +262,7 @@ fn json_that_does_not_parse_is_not_written() {
     }
     let header = header(Format::Json, Compression::None);
     assert!(encode(&Raw("[1, 2]"), &meta(), &header).is_ok());
-    for text in ["", "[1,", "1 2", "\"open"] {
+    for text in ["", "[1,", "1 2", "\"open", "1}"] {
         let result = encode(&Raw(text), &meta(), &header);
         assert!(
             matches!(result, Err(Error::Encode(_))),
