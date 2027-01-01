@@ -95,23 +95,44 @@ fn rotate_with(
 ) -> Result<()> {
     // Stage and sync both the new save and the backup copy before committing main.
     let tmp = stage_temp(path, write)?;
+    let bak1 = backup_path(path, 1);
     let mut bak1_tmp = None;
+    let mut resumed = Ok(());
+    // Whether `bytes` are a good backup. Those that cannot be checked are kept apart.
+    let keep = |bytes: &[u8]| -> Result<bool> {
+        match check(bytes) {
+            Ok(true) => return Ok(true),
+            Ok(false) => keep_apart(path, &format!("key{}", bytes[7]), bytes)?,
+            Err(Error::PayloadTooLarge { .. }) => keep_apart(path, "large", bytes)?,
+            // A corrupted file is not a backup: rotating it would push out the good ones.
+            Err(_) => {}
+        }
+        Ok(false)
+    };
     let commit = (|| -> Result<()> {
         let current = match fs::read(path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             result => Some(result?),
         };
-        if let Some(current) = current.filter(|_| backups > 0) {
-            match check(&current) {
-                Ok(true) => {
-                    bak1_tmp = Some(stage_temp(&backup_path(path, 1), |file| {
-                        file.write_all(&current)
-                    })?);
+        if backups > 0 {
+            // An interrupted rotation leaves the previous save only in the temporary file. An error
+            // here must not block the new save: it is returned after writing it.
+            resumed = (|| {
+                let leftover = match fs::read(temp_path(&bak1)) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    result => result?,
+                };
+                // Interrupted before replacing main: it is a copy of main, whole or half written.
+                let copy = current.as_ref().is_some_and(|c| c.starts_with(&leftover));
+                if !copy && keep(&leftover)? {
+                    place_backup(path, backups, &mut rename, &mut sync)?;
                 }
-                Ok(false) => keep_apart(path, &format!("key{}", current[7]), &current)?,
-                Err(Error::PayloadTooLarge { .. }) => keep_apart(path, "large", &current)?,
-                // A corrupted file is not a backup: rotating it would push out the good ones.
-                Err(_) => {}
+                Ok(())
+            })();
+            if let Some(current) = current
+                && keep(&current)?
+            {
+                bak1_tmp = Some(stage_temp(&bak1, |file| file.write_all(&current))?);
             }
         }
         rename(&tmp, path)?;
@@ -126,29 +147,41 @@ fn rotate_with(
     }
     let commit_sync = sync(path);
     // Main is already replaced: always place the staged backup and never delete it unplaced.
-    let rotated = if let Some(bak_tmp) = bak1_tmp {
-        let bak1 = backup_path(path, 1);
-        (|| -> io::Result<()> {
-            for n in (1..backups).rev() {
-                match rename(&backup_path(path, n), &backup_path(path, n + 1)) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                    result => result?,
-                }
-            }
-            rename(&bak_tmp, &bak1)?;
-            sync(&bak1)
-        })()
-    } else {
-        Ok(())
-    };
+    let rotated = resumed.and_then(|()| match bak1_tmp {
+        Some(_) => Ok(place_backup(path, backups, &mut rename, &mut sync)?),
+        None => Ok(()),
+    });
     commit_sync?;
     if let Err(err) = rotated {
+        let kind = match &err {
+            Error::Io(err) => err.kind(),
+            _ => io::ErrorKind::Other,
+        };
         return Err(Error::Io(io::Error::new(
-            err.kind(),
+            kind,
             format!("save was written, but backups were not rotated: {err}"),
         )));
     }
     Ok(())
+}
+
+/// Moves the staged backup to `.bak1`, shifting the older ones only up to the first free place: an
+/// interrupted rotation leaves one, and shifting past it would drop a good backup.
+fn place_backup(
+    path: &Path,
+    backups: u32,
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    mut sync: impl FnMut(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let bak1 = backup_path(path, 1);
+    let last = (1..backups)
+        .find(|&n| matches!(fs::exists(backup_path(path, n)), Ok(false)))
+        .unwrap_or(backups);
+    for n in (1..last).rev() {
+        rename(&backup_path(path, n), &backup_path(path, n + 1))?;
+    }
+    rename(&temp_path(&bak1), &bak1)?;
+    sync(&bak1)
 }
 
 /// Copies the file to `<name>.<why>.bak`, or to `<name>.<why>.bak2` if that one is taken: the first
@@ -467,5 +500,147 @@ mod tests {
         assert!(matches!(err, Err(Error::Io(_))), "expected sync error");
         assert_eq!(fs::read(backup_path(&path, 1)).unwrap(), prev_main);
         assert!(!temp_path(&backup_path(&path, 1)).exists());
+    }
+
+    /// Saves 1 to 4 with 3 backups, then save 5 stopped at step `stop_at`: 0 to 3 are the renames, 4
+    /// and 5 the syncs. A `crash` stops it like a killed process, without any cleanup.
+    fn stopped_rotation(stop_at: usize, crash: bool) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slot1.sav");
+        for n in 1..=4 {
+            write_with_backups(&path, &encoded_save(n), 3).unwrap();
+        }
+        stopped_save(&path, 5, stop_at, crash);
+        (dir, path)
+    }
+
+    fn stopped_save(path: &Path, n: u32, stop_at: usize, crash: bool) {
+        let stop = || {
+            if crash {
+                std::panic::resume_unwind(Box::new("killed"));
+            }
+            Err(io::Error::other("stopped"))
+        };
+        let (mut renames, mut syncs) = (0, 4);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rotate_with(
+                path,
+                3,
+                |b| verify_with(b, &Limits::default()),
+                |file| file.write_all(&encoded_save(n)),
+                |from, to| {
+                    renames += 1;
+                    if renames - 1 == stop_at {
+                        return stop();
+                    }
+                    fs::rename(from, to)
+                },
+                |p| {
+                    syncs += 1;
+                    if syncs - 1 == stop_at {
+                        return stop();
+                    }
+                    sync_parent(p)
+                },
+            )
+        }));
+        assert!(!matches!(result, Ok(Ok(()))), "step {stop_at} not reached");
+    }
+
+    /// The saves in main and in the 3 backups, 0 for a missing one.
+    fn saves(path: &Path) -> [u32; 4] {
+        [0, 1, 2, 3].map(|n| {
+            let file = if n == 0 {
+                path.to_owned()
+            } else {
+                backup_path(path, n)
+            };
+            fs::read(file).map_or(0, |b| crate::decode::<u32>(&b).unwrap().value)
+        })
+    }
+
+    #[test]
+    fn save_after_a_rotation_stopped_at_any_step_keeps_every_save() {
+        for crash in [false, true] {
+            for stop_at in 0..6 {
+                let (_dir, path) = stopped_rotation(stop_at, crash);
+                write_with_backups(&path, &encoded_save(6), 3).unwrap();
+                // Stopped before replacing main, save 5 was never written.
+                let expected = if stop_at == 0 {
+                    [6, 4, 3, 2]
+                } else {
+                    [6, 5, 4, 3]
+                };
+                assert_eq!(saves(&path), expected, "step {stop_at}, crash {crash}");
+                assert!(!temp_path(&backup_path(&path, 1)).exists());
+            }
+        }
+    }
+
+    #[test]
+    fn save_killed_while_resuming_a_rotation_loses_no_save() {
+        for first in 1..4 {
+            // The renames that finish the first rotation, then the one of main.
+            for second in 0..=4 - first {
+                let (_dir, path) = stopped_rotation(first, true);
+                stopped_save(&path, 6, second, true);
+                write_with_backups(&path, &encoded_save(7), 3).unwrap();
+                assert_eq!(saves(&path), [7, 5, 4, 3], "steps {first}, {second}");
+            }
+        }
+    }
+
+    #[test]
+    fn damaged_leftover_pushes_out_no_backup() {
+        let half = |n| encoded_save(n)[..20].to_vec();
+        for stop_at in 1..4 {
+            for leftover in [half(4), half(5), b"garbage".to_vec(), Vec::new()] {
+                let (_dir, path) = stopped_rotation(stop_at, true);
+                fs::write(temp_path(&backup_path(&path, 1)), leftover).unwrap();
+                write_with_backups(&path, &encoded_save(6), 3).unwrap();
+                // Save 4 was only in the leftover.
+                assert_eq!(saves(&path), [6, 5, 3, 2], "step {stop_at}");
+            }
+        }
+    }
+
+    #[test]
+    fn backups_that_cannot_be_moved_do_not_block_the_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slot1.sav");
+        for n in 1..=2 {
+            write_with_backups(&path, &encoded_save(n), 2).unwrap();
+        }
+        fs::create_dir(backup_path(&path, 2)).unwrap();
+        for n in 3..=5 {
+            let err = write_with_backups(&path, &encoded_save(n), 2).unwrap_err();
+            assert!(err.to_string().contains("save was written"), "{err}");
+            assert_eq!(
+                crate::decode::<u32>(&fs::read(&path).unwrap())
+                    .unwrap()
+                    .value,
+                n
+            );
+        }
+        fs::remove_dir(backup_path(&path, 2)).unwrap();
+        write_with_backups(&path, &encoded_save(6), 2).unwrap();
+        assert_eq!(saves(&path), [6, 5, 4, 0]);
+    }
+
+    #[test]
+    fn leftover_that_cannot_be_checked_is_kept_apart() {
+        let (_dir, path) = stopped_rotation(1, true);
+        let large = crate::encode(
+            &vec![7u8; 5000],
+            &Meta::default(),
+            &crate::Header::default(),
+        );
+        let large = large.unwrap();
+        fs::write(temp_path(&backup_path(&path, 1)), &large).unwrap();
+        let limits = Limits { max_payload: 1000 };
+        write_with_backups_with(&path, &encoded_save(6), 3, &limits).unwrap();
+        assert_eq!(saves(&path), [6, 5, 3, 2]);
+        let apart = path.with_file_name("slot1.sav.large.bak");
+        assert_eq!(fs::read(apart).unwrap(), large);
     }
 }
